@@ -1793,7 +1793,7 @@ client_action() {
         local _port="$(grep -E '^\s*ListenPort' "${_file_wg}" | sed -En 's/^\s*ListenPort\s*=\s*([0-9]*).*$/\1/p')"
         debug "_port: ${_port}"
         if [ -z "${_port}" ]; then
-            local _poprt="${SERVER_PORT}"
+            local _port="${SERVER_PORT}"
         fi
         debug "_port: ${_port}"
         local _endpoint="${SERVER_PUB_IP}:${_port}"
