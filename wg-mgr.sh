@@ -111,6 +111,7 @@ show_help() {
     msg "                                             по-умолчанию только адрес клиента"
     msg "                --dns <dns1,dns2>          - список ip адресов DNS"
     msg "            -n, --name <name client>       - имя клиента"
+    msg "            -m, --mtu  <VALUE>             - значение mtu для интерфейса клиента (576-9000, при IPv6: 1280-9000)"
     msg "            -k, --keepalive                - постоянное подтверждение соединения,"
     msg "                                             время в секундах,через которое происходит посылка пакета для поддержания связи"
     msg "                                             Если равно 0, то не использовать эту функцию. Используется только если клиент за NAT"
@@ -1882,6 +1883,22 @@ client_action() {
                 local str_keepalive="PersistentKeepalive = ${keepalive}"
             fi
         fi
+        local str_mtu=""
+        if [ -n "${client_mtu}" ]; then
+            local _min_mtu=576
+            if [ -n "${use_ipv6}" ] && [ "${use_ipv6}" != "0" ]; then
+                _min_mtu=1280
+            fi
+            local _max_mtu=9000
+
+            if _validate_int "${client_mtu}" && [ "${client_mtu}" -ge "${_min_mtu}" ] 2>/dev/null && [ "${client_mtu}" -le "${_max_mtu}" ] 2>/dev/null; then
+                str_mtu="MTU = ${client_mtu}"
+            else
+                msg "Некорректное значение MTU: '${client_mtu}' (допустимый диапазон: ${_min_mtu}-${_max_mtu}). Строка MTU не будет добавлена."
+            fi
+        fi
+        debug "str_mtu: ${str_mtu}"
+
         #
         debug "str_keepalive: $str_keepalive"
         {
@@ -1889,6 +1906,9 @@ client_action() {
             printf "PrivateKey = %s\n" "${_client_key_priv}"
             printf "Address = %s\n" "${_address}"
             printf "DNS = %s\n" "${dns_list}"
+            if [ -n "${str_mtu}" ]; then
+                printf "%s\n" "${str_mtu}"
+            fi
             printf "\n"
             printf "[Peer]\n"
             printf "PublicKey = %s\n" "${SERVER_PUB_KEY}"
@@ -2056,6 +2076,10 @@ main() {
                 client_allowed_ips="$2"
                 shift
             ;;
+            -m | --mtu)
+                client_mtu="$2"
+                shift
+            ;;
             -n | --name)
                 # <address/mask>
                 local client_name="$2"
@@ -2196,6 +2220,7 @@ main() {
     debug "ipv6________________: ${ipv6}"
     debug "client_allowed_ips__: ${client_allowed_ips}"
     debug "client_name_________: ${client_name}"
+    debug "client_mtu__________: ${client_mtu}"
     debug "dns_list____________: ${dns_list}"
     debug "list_all____________: ${list_all}"
     debug "keepalive___________: ${keepalive}"
