@@ -116,7 +116,7 @@ get_handle_elem() {
     printf ""
     return 2
   fi
-  res=$(nft -a list "$2" 2>/dev/null | grep "$1" | grep -o 'handle [0-9]*' | awk '{print $2}')
+  res=$(nft -a list "$2" 2>/dev/null | grep -E "$1" | grep -o 'handle [0-9]*' | awk '{print $2}')
   if [ -z "$res" ]; then
     printf ""
     return 1
@@ -146,6 +146,7 @@ safe_apply_rules() {
     nft -f "$tmpfile_bak_rules"
     return 1
   fi
+
   if [ -f "${dir_conf}/${NFT_FILENAME_CUSTOM_RULES}" ]; then
     . "${dir_conf}/${NFT_FILENAME_CUSTOM_RULES}"
   fi
@@ -276,8 +277,10 @@ add chain $family $awg_table_mangle prerouting {type filter hook prerouting prio
 add chain $family $awg_table_mangle forward {type filter hook forward priority filter - $awg_priority; policy accept;}
   # Оптимизация TCP MSS для VPN/PPPoE (исключает фрагментацию)
 add rule $family $awg_table_mangle forward ${awg_counter} tcp flags syn tcp option maxseg size set rt mtu
-  # отладка: nft monitoring trace 
-add rule $family $awg_table_mangle prerouting iifname "$SERVER_WG_NIC" ip saddr { 192.168.15.99, 192.168.15.129, 192.168.16.55, 192.168.15.202 } meta nftrace set 1
+  # отладка: nft monitoring trace
+#add rule $family $awg_table_mangle prerouting iifname "$SERVER_WG_NIC" ip saddr { 192.168.15.99, 192.168.15.129, 192.168.16.55, 192.168.15.202 } meta nftrace set 1
+#add rule $family $awg_table_mangle prerouting iifname "$SERVER_WG_NIC" ip daddr { 1.1.1.1 } meta nftrace set 1
+#add rule $family $awg_table_mangle prerouting iifname "awg1" ip saddr { 1.1.1.1 } meta nftrace set 1
   # --- set marks
   # БАЗОВОЕ ПРАВИЛО: Всем клиентам сети по умолчанию разрешаем только Интернет (0x100)
 add rule $family $awg_table_mangle prerouting iifname "$SERVER_WG_NIC" ip saddr @${name_set_awg_nat_net} \
@@ -572,6 +575,13 @@ EOF
 }
 
 destroy_awg_table() {
+  if [ -f "${dir_conf}/${NFT_FILENAME_CUSTOM_RULES}" ]; then
+    # . "${dir_conf}/${NFT_FILENAME_CUSTOM_RULES}"
+    ( action="del"; . "${dir_conf}/${NFT_FILENAME_CUSTOM_RULES}" )
+  fi
+  if [ "${ONLY_CUSTOM:-}" = "1" ]; then
+    return
+  fi
   #table awg_table_arp
   if nft -a list tables | grep -E "table.*$awg_table_arp" 2>&1 >/dev/null; then
     nft delete table arp $awg_table_arp
@@ -723,6 +733,10 @@ destroy_awg_table() {
   # map $name_map_allowed_service_src =name_map_allowed_service_src
   if nft -a list table $family $std_table_filter | grep -e "map.*$name_map_allowed_service_src" 2>&1 >/dev/null; then
     nft delete map $family $std_table_filter $name_map_allowed_service_src
+  fi
+  # ssh_meter
+  if nft -a list table $family $std_table_filter | grep -e "set.*$ssh_meter" 2>&1 >/dev/null; then
+    nft delete set $family $std_table_filter ssh_meter
   fi
 
   # установить для цепочек filter.input, filter.output, filter.forward policy accept
