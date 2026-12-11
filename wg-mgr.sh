@@ -244,9 +244,11 @@ exec_cmd_with_result() {
 # exec_pipe 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678'
 exec_pipe() {
     local cmd_str="$1"
+    local rc=0
     shift
     if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
         sh -c "${cmd_str}" _ "$@" >/dev/null 2>&1
+        local rc=$?
         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
         # if [ "$is_debug" = "0" ]; then
         #     sh -c "${cmd_str}" _ "$@" >/dev/null 2>&1
@@ -258,6 +260,7 @@ exec_pipe() {
     else
         printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${cmd_str}" >&2
     fi
+    return $rc
 }
 
 # USAGE:
@@ -265,16 +268,19 @@ exec_pipe() {
 # res=$(exec_pipe_with_result 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678')
 exec_pipe_with_result() {
     local res=''
+    local rc=0
     local cmd_str="$1"
     shift
     if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
         res=$(sh -c "${cmd_str}" _ "$@")
+        local rc=$?
         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
         # debug "${res}"
     else
         printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${cmd_str}" >&2
     fi
     printf "%s" "${res}"
+    return $rc
 }
 
 # Проверить что строка $1 есть как отдельное слово в строке $2
@@ -413,50 +419,49 @@ parse_options() {
     return $res
 }
 
-# 
+# Установка пакетов из списка
+# usage:
+# install_packages curl git bzip
 install_packages() {
     debug "install_packages BEGIN ==================================="
+    local rc=0
     local ttt="$@"
     debug "install_packages, args: ${ttt}"
     if [ -z "${OS}" ] || [ -z "${VERSION_ID}" ]; then
         local os_data="$(check_os 2)"
-        OS="$(get_item_str "${os_data}" 'os')"
+        OS="$(get_item_str "${os_data}" 'id')"
         VERSION_ID="$(get_item_str "${os_data}" 'version_id')"
     fi
     if [ -n "${ttt}" ]; then
         debug "install_packages, os_data: ${os_data}"
         if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ] ; then
             # exec_cmd apt-get update
-            local _cmd_="apt-get install -y ${ttt}"
+            #local _cmd_="apt-get install -y ${ttt}"0000000
+            local _cmd_='apt-get install -y'
         elif [ "${OS}" = 'alpine' ]; then
             # exec_cmd apk update
-            local _cmd_="apk add ${ttt}"
+            #local _cmd_="apk add ${ttt}"
+            local _cmd_='apk add'
         else
             local _cmd_=''
         fi
         if [ -n "${_cmd_}" ]; then
-            debug "install_packages, выполняемая команда: ${_cmd_}"
-            if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-                if [ -z "${is_debug}" ] || [ "${is_debug}" -eq "0" ]; then
-                    ${_cmd_} > /dev/null
-                else
-                    printf "${GREEN}"
-                    ${_cmd_} >&2
-                    printf "${NC}"
-                fi
-                local _res_=$?
-                debug "_res_: $_res_"
-                if [ "${_res_}" -ne "0" ]; then
-                    err "Ошибка установки пакетов: '${_cmd_}'"
-                    err "Проверьте подключение к интернету и настройки пакетного менеджера."
-                    exit 1
-                fi
-            else
-                printf "${PURPLE}Выполнить команду: '${_cmd_}'${NC}\n" 1>&2
+            debug "install_packages, выполняемая команда: ${_cmd_} ($ttt)"
+            exec_pipe '$1 $2' "${_cmd_}" "${ttt}"
+            # или можно так
+            # local _cmd_='apk add $1' || local _cmd_='apt-get install -y $1'
+            # exec_pipe "${_cmd_}" "${ttt}"
+            local rc=$?
+            debug "rc: $rc"
+            if [ "${rc}" -ne "0" ]; then
+                err "Ошибка установки пакетов: '${_cmd_}' ${ttt}"
+                err "Проверьте подключение к интернету и настройки пакетного менеджера."
+                exit 1
             fi
         fi
     fi
     debug "install_packages END --==================================="
+    return $rc
 }
 
 # Вернуть имя сервиса в зависимости от OS, $name_service(wg || awg) и имени интерфейса $WG_NIC 
@@ -464,7 +469,7 @@ get_name_sys_service() {
     debug "get_name_sys_service BEGIN ==================================="
     if [ -z "${OS}" ] || [ -z "${VERSION_ID}" ]; then
         local os_data="$(check_os 2)"
-        OS="$(get_item_str "${os_data}" 'os')"
+        OS="$(get_item_str "${os_data}" 'id')"
     fi
     local _sn='wg-quick'
     # shellcheck disable=SC2154
