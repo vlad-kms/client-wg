@@ -4,6 +4,7 @@
 # shellcheck disable=SC2155
 # shellcheck disable=SC2329
 # shellcheck disable=SC3043
+# shellcheck disable=SC2016
 
 # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
 
@@ -52,8 +53,10 @@ VARS_PARAMS="./params.conf"
 DEF_SERVER_WG_NIC=wg0
 DEF_SERVER_WG_IPV4=10.66.66.1
 DEF_SERVER_WG_IPV4_MASK=24
-DEF_SERVER_WG_IPV6=fc00:66:66:66::1
-DEF_SERVER_WG_IPV6_MASK=64
+DEF_SERVER_WG_IPV6=
+#fc00:66:66:66::1
+DEF_SERVER_WG_IPV6_MASK=
+#64
 DEF_SERVER_PORT=32124
 DEF_CLIENT_DNS=1.1.1.1,1.0.0.1
 DEF_ALLOWED_IPS=0.0.0.0/0,::/0
@@ -204,28 +207,72 @@ is_root() {
 }
 
 exec_cmd() {
-    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-        if [ "$is_debug" = "0" ]; then
-            "$@" > /dev/null 2>&1
-        else
-            printf "${GREEN}" >&2
-            "$@" >&2
-            printf "${NC}" >&2
-        fi
+    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
+        "$@" > /dev/null 2>&1
+        # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
+        # if [ "$is_debug" = "0" ]; then
+        #     "$@" > /dev/null 2>&1
+        # else
+        #     printf "${GREEN}" >&2
+        #     "$@" >&2
+        #     printf "${NC}" >&2
+        # fi
     else
         local ttt="$@"
+        ttt=$(echo "$ttt" | sed -E 's/^([^ ]*).*\s([^ ]*)\s*$/\1..\2/')
         printf "${PURPLE}Выполнить команду: '${ttt}'${NC}\n" 1>&2
     fi
 }
 
 exec_cmd_with_result() {
     local res=''
-    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
+    # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
+    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
         res=$("$@")
-        debug "${res}"
+        # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
+        # debug "${res}"
     else
         local ttt="$@"
+        ttt=$(echo "$ttt" | sed -E 's/^([^ ]*).*\s([^ ]*)\s*$/\1..\2/')
         printf "${PURPLE}Выполнить команду: '${ttt}'${NC}\n" 1>&2
+    fi
+    printf "%s" "${res}"
+}
+
+# USAGE:
+# exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# exec_pipe 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678'
+exec_pipe() {
+    local cmd_str="$1"
+    shift
+    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
+        sh -c "${cmd_str}" _ "$@" >/dev/null 2>&1
+        # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
+        # if [ "$is_debug" = "0" ]; then
+        #     sh -c "${cmd_str}" _ "$@" >/dev/null 2>&1
+        # else
+        #     printf "${GREEN}" >&2
+        #     sh -c "${cmd_str}" _ "$@" >&2
+        #     printf "${NC}" >&2
+        # fi
+    else
+        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${cmd_str}" >&2
+    fi
+}
+
+# USAGE:
+# res=$(exec_pipe_with_result 'printf "%s\n" "$1" | grep "$2"' "$string" "$value")
+# res=$(exec_pipe_with_result 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678')
+exec_pipe_with_result() {
+    local res=''
+    local cmd_str="$1"
+    shift
+    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
+        res=$(sh -c "${cmd_str}" _ "$@")
+        # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
+        # debug "${res}"
+    else
+        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${cmd_str}" >&2
     fi
     printf "%s" "${res}"
 }
@@ -412,20 +459,33 @@ install_packages() {
     debug "install_packages END --==================================="
 }
 
-restart_wg() {
-    debug "restart_wg BEGIN ==================================="
+# Вернуть имя сервиса в зависимости от OS, $name_service(wg || awg) и имени интерфейса $WG_NIC 
+get_name_sys_service() {
+    debug "get_name_sys_service BEGIN ==================================="
     if [ -z "${OS}" ] || [ -z "${VERSION_ID}" ]; then
         local os_data="$(check_os 2)"
         OS="$(get_item_str "${os_data}" 'os')"
     fi
     local _sn='wg-quick'
+    # shellcheck disable=SC2154
+    if [ "${name_service}" = 'awg' ]; then
+        local _sn='awg-quick'
+    fi
     if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ]; then
         local _sn="${_sn}@${SERVER_WG_NIC}"
     elif [ "${OS}" = 'alpine' ]; then
         local _sn="${_sn}.${SERVER_WG_NIC}"
     fi
-    debug "restart_wg cmd: service ${_sn} restart"
-    exec_cmd service "${_sn}" 'restart'
+    debug "get_name_sys_service result: ${_sn}"
+    printf "%s\n" "$_sn"
+    debug "get_name_sys_service END ====================================="
+}
+
+restart_wg() {
+    debug "restart_wg BEGIN ==================================="
+    local _srv="$(get_name_sys_service)"
+    debug "restart_wg cmd: service ${_srv} restart"
+    exec_cmd service "${_srv}" 'restart'
     debug "restart_wg END ====================================="
 }
 
@@ -1099,7 +1159,7 @@ wg_prepare_file_config() {
     # публичный интерфейс сервера
     INST_SERVER_PUB_NIC=$(ip route | grep default | sed -E 's/.*\sdev\s*([a-zA-Z0-9]*)\s.*/\1/')
     # INST_SERVER_PUB_NIC=$(_question "Внешний интерфейс" "${INST_SERVER_PUB_NIC}")
-    s_config="INST_SERVER_PUB_NIC=${INST_SERVER_PUB_NIC}"
+    local s_config="INST_SERVER_PUB_NIC=${INST_SERVER_PUB_NIC}"
     # публичный адрес сервера
     INST_SERVER_PUB_IP=$(ip -4 addr show "$INST_SERVER_PUB_NIC" | sed -nE 's|^.*\sinet\s([^/]*)/.*\sscope global.*$|\1|p') # | awk '{print $1}' | head -1)
     if [ -z "${INST_SERVER_PUB_IP}" ]; then
@@ -1107,58 +1167,91 @@ wg_prepare_file_config() {
     fi
     s_config="${s_config}
 INST_SERVER_PUB_IP=${INST_SERVER_PUB_IP}"
-    # WIREGUARD interface NIC
+    # WIREGUARD interface NIC. INST_SERVER_WG_NIC загружена из файла --config, и затем переопределана аргументом --wg-nic (если он передан скрипту)
     s_config="${s_config}
 INST_SERVER_WG_NIC=${INST_SERVER_WG_NIC:=${DEF_SERVER_WG_NIC}}"
-    # WIREGUARD SERVER IPv4/MASK
+    # WIREGUARD SERVER IPv4/MASK.
+    # INST_SERVER_WG_IPV4 загружена из файла --config, и затем переопределана аргументом --ip4 (если он передан скрипту)
+    # INST_SERVER_WG_IPV4_MASK загружена из файла --config, и затем переопределана аргументом --ip4 (если он передан скрипту)
     s_config="${s_config}
 INST_SERVER_WG_IPV4=${INST_SERVER_WG_IPV4:=${DEF_SERVER_WG_IPV4}}/${INST_SERVER_WG_IPV4_MASK:=${DEF_SERVER_WG_IPV4_MASK}}"
     # WIREGUARD SERVER IPv6/MASK
+    # INST_SERVER_WG_IPV6 загружена из файла --config, и затем переопределена аргументом --ip6 (если он передан скрипту)
+    # INST_SERVER_WG_IPV6_MASK загружена из файла --config, и затем переопределена аргументом --ip6 (если он передан скрипту)
+    local _ip6="${ARG_SERVER_WG_IPV6:-${DEF_SERVER_WG_IPV6}}"
+    local _ip6_m="${ARG_SERVER_WG_IPV6_MASK:-${DEF_SERVER_WG_IPV6_MASK}}"
+    #if [ -n "${_ip6//[^[:space:]]+/x}" ]; then
+    if [ -n "${_ip6}" ] && [ -n "${_ip6_m}" ]; then
+        _ip6="${_ip6}/$_ip6_m";
+    else
+        _ip6=""
+    fi
     s_config="${s_config}
-INST_SERVER_WG_IPV6=${INST_SERVER_WG_IPV6:=${DEF_SERVER_WG_IPV6}}/${INST_SERVER_WG_IPV6_MASK:=${DEF_SERVER_WG_IPV6_MASK}}"
+INST_SERVER_WG_IPV6=${_ip6}"
     # WIREGUARD SERVER PORT
+    # INST_SERVER_PORT может быть определан аргументом --option SERVER_PORT=<value>, если не передали этот аргумент,
+    # то берется случайное число из диапазона 49152-65535
     RANDOM_PORT=$(shuf -i49152-65535 -n1)
     s_config="${s_config}
-INST_SERVER_PORT=${RANDOM_PORT}"
+INST_SERVER_PORT=${ARG_SERVER_PORT:-$RANDOM_PORT}"
+#TODO MARK 1
     # PRIVATE and PUBLIC KEY SERVER
-    if command -v wg > /dev/null 2>&1; then
-        # WIREGUARD SERVER PRIVATE KEY
-        _priv_key=$(wg genkey)
-        s_config="${s_config}
-INST_SERVER_PRIV_KEY=${_priv_key}"
-        # WIREGUARD SERVER PUBLIC KEY
-        # debug "PUBLIC_KEY: $(echo ${_priv_key} | wg pubkey)"
-        s_config="${s_config}
-INST_SERVER_PUB_KEY=$(echo "${_priv_key}" | wg pubkey)"
+    # INST_SERVER_PRIV_KEY
+    # 1) высший приоритет: определяется аргументом --option SERVER_PRIV_KEY=<value>
+    # 2) за ним берется из конфига, если он не пуст, то берем его
+    # 3) если оба пусты, то сгенерировать
+    if [ -n "$ARG_SERVER_PRIV_KEY" ]; then
+        INST_SERVER_PRIV_KEY="$ARG_SERVER_PRIV_KEY"
+    fi
+    if [ -z "$INST_SERVER_PRIV_KEY" ]; then
+        # shellcheck disable=SC2154
+        if command -v "$name_service" > /dev/null 2>&1; then
+            # WIREGUARD SERVER PRIVATE KEY
+            dry_run_ignore=1
+            local _priv_key="$(exec_cmd_with_result "$name_service" genkey)"
+            unset dry_run_ignore
+        else
+            # WIREGUARD SERVER PRIVATE KEY
+            local _priv_key=""
+        fi
     else
         # WIREGUARD SERVER PRIVATE KEY
-        s_config="${s_config}
-INST_SERVER_PRIV_KEY="
-        # WIREGUARD SERVER PUBLIC KEY
-        s_config="${s_config}
-INST_SERVER_PUB_KEY="
+        local _priv_key="$INST_SERVER_PRIV_KEY"
     fi
+    s_config="${s_config}
+INST_SERVER_PRIV_KEY=${_priv_key}"
+    # WIREGUARD SERVER PUBLIC KEY
+    local _pub_key=''
+    if [ -n "${_priv_key}" ]; then
+        dry_run_ignore=1
+        local _pub_key="$(exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
+        unset dry_run_ignore
+    fi
+    s_config="${s_config}
+INST_SERVER_PUB_KEY=${_pub_key}"
     # FIRST DNS FOR CLIENT 
     s_config="${s_config}
 INST_CLIENT_DNS=${dns_list:=${DEF_CLIENT_DNS}}"
     # Разрешенные адреса для клиента
     s_config="${s_config}
 INST_ALLOWED_IPS=${client_allowed_ips:=${DEF_ALLOWED_IPS}}"
+    s_config="$s_config
+"
+    printf "%s" "$s_config" > "${file_config}"
     #
     [ "$is_debug" -ne "0" ] && {
         cat "${file_config}" | while read -r line; do
-            if echo "${line}" | grep -q INST_SERVER_PRIV_KEY; then
-                debug "INST_SERVER_PRIV_KEY=[inst_server_priv_key]"
-            elif echo "${line}" | grep -q INST_SERVER_PUB_KEY; then
-                debug "INST_SERVER_PUB_KEY=[inst_server_pub_key]"
+            if printf "%s" "${line}"  | grep -q INST_SERVER_PRIV_KEY; then
+                local secret="$(printf "%s" "$line" | sed -E 's/^[^=]*=(.*)$/\1/g')"
+                debug "INST_SERVER_PRIV_KEY=$(if [ -n "$secret" ]; then printf "%s" "xxxxxxxxxxxxxx"; fi)"
+            elif printf "%s" "${line}" | grep -q INST_SERVER_PUB_KEY; then
+                local secret="$(printf "%s" "$line" | sed -E 's/^[^=]*=(.*)$/\1/g')"
+                debug "INST_SERVER_PUB_KEY=$(if [ -n "$secret" ]; then printf "%s" "xxxxxxxxxxxxxx"; fi)"
             else
                 debug "$line"
             fi
         done
     }
-    s_config="$s_config
-"
-    printf "%s" "$s_config" > "${file_config}"
     # Подготовить файл с последними аргументами при установке WG
     {
         printf "# сохраненные аргументы для запуска\n"
@@ -1362,8 +1455,7 @@ wg_install() {
         # INST_CLIENT_DNS=
     fi
     # Проверить что WireGuard установлен
-    is_wg_install=$(command -v wg)
-    # if ! command -v wg &>/dev/null; then
+    is_wg_install=$(command -v "$name_service")
     if [ -z "${is_wg_install}" ]; then
         err "WireGuard не установлен. Отсутствует команда 'wg'."
         err "Проверьте вывод программы установки на наличие ошибок."
@@ -1380,7 +1472,7 @@ wg_install() {
     if [ -z "${INST_SERVER_PRIV_KEY}" ]; then
         if [ -z "${is_wg_install}" ]; then
             # wg не установлен
-            err "Требуется выполнить команду: INST_SERVER_PRIV_KEY=\$\(wg genkey\)"
+            err "Требуется выполнить команду: INST_SERVER_PRIV_KEY=\$\($name_service genkey\)"
             err "Но WIREGUARD не установлен."
             if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
                 exit 1
@@ -1389,12 +1481,12 @@ wg_install() {
             fi
         else
             # wg установлен
-            INST_SERVER_PRIV_KEY=$(exec_cmd_with_result wg genkey)
+            INST_SERVER_PRIV_KEY=$(exec_cmd_with_result "$name_service" genkey)
         fi
     fi
     if [ -z "${is_wg_install}" ]; then
         # wg не установлен
-        err "Требуется выполнить команду: INST_SERVER_PUB_KEY=\$\(echo \"${INST_SERVER_PRIV_KEY}\" | wg pubkey\)"
+        err "Требуется выполнить команду: INST_SERVER_PUB_KEY=\$\(echo \"${INST_SERVER_PRIV_KEY}\" | $name_service pubkey\)"
         err "Но WIREGUARD не установлен."
         if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
             exit 1
@@ -1403,7 +1495,7 @@ wg_install() {
         fi
     else
         # wg установлен
-        INST_SERVER_PUB_KEY=$(echo "${INST_SERVER_PRIV_KEY}" | wg pubkey 2>/dev/null)
+        INST_SERVER_PUB_KEY=$(echo "${INST_SERVER_PRIV_KEY}" | "$name_service" pubkey 2>/dev/null)
     fi
 
     # Сохранить параметры WireGuard
@@ -1478,8 +1570,8 @@ wg_install() {
         exec_cmd rc-update add "wg-quick.${SERVER_WG_NIC}"
     else
         exec_cmd sysctl --system
-        exec_cmd systemctl start "wg-quick@${SERVER_WG_NIC}"
         exec_cmd systemctl enable "wg-quick@${SERVER_WG_NIC}"
+        exec_cmd systemctl start "wg-quick@${SERVER_WG_NIC}"
     fi
     # файл hand_params, дополнительные параметры
     {
@@ -1844,9 +1936,9 @@ client_action() {
         dns_list=${dns_list:=${DEF_CLIENT_DNS}}
         debug "dns_list: ${dns_list}"
         # сформировать ключи для клиента
-        local _client_key_priv="$(wg genkey)"
-        local _client_key_pub="$(echo "${_client_key_priv}" | wg pubkey)"
-        local _client_key_pkey="$(wg genpsk)"
+        local _client_key_priv="$("$name_service" genkey)"
+        local _client_key_pub="$(echo "${_client_key_priv}" | "$name_service" pubkey)"
+        local _client_key_pkey="$("$name_service" genpsk)"
         # создать файл для клиента
         local clnt_cfg="$(_join_path "${path_out}" "${_name}-client.conf")"
         local serv_cfg="$(_join_path "${path_out}" "${_name}-server.conf")"
@@ -1966,7 +2058,7 @@ client_action() {
     ;;
     'count')
         # Количество активных клиентов на текущий момент
-        wg_v=$(wg show)
+        wg_v=$("$name_service" show)
         wg_v=$(echo "$wg_v" | grep latest | sed -En 's/^ *latest handshake: *(([^ ].*) *ago|(now)) *$/\1/Ip' | awk '{
             if ($0 !~ /day|hour|month|year/)
             {
@@ -2255,7 +2347,7 @@ main() {
         # shellcheck source=/dev/null
         . "${file_config}" #> /dev/null # 2>&1
     fi
-    # переопределить переменную из файла file_config
+    # переопределить переменную из файла file_config, если есть соответствующий аоргумент командной строки
     # INST_SERVER_WG_NIC
     if [ -n "${nic_name}" ]; then
         INST_SERVER_WG_NIC="${nic_name}"
