@@ -66,6 +66,7 @@ is_debug=0
 
 file_sysctl='/etc/sysctl.d/wg.conf'
 def_file_hand_params="./hand_params.conf"
+def_path_out="./clients"
 file_args='./last-args.conf'
 is_file_args=''
 
@@ -866,15 +867,15 @@ _join_path() {
 # ${2} (обязательный) - имя файла для проверки
 # ${3} (не обязательный) - сообщение об ошибке, по-умолчанию: Невозможно найти файл ${2}
 check_file_exists() {
-    local err_msg="${3}"
-    local err_msg="${err_msg:=Невозможно найти файл ${2}}"
+    local err_msg="${3:-Невозможно найти файл ${2}}"
     if [ ! -f "${2}" ]; then
         # нет файла
         if [ "${1}" = "0" ]; then
-            msg "${err_msg}"
+            err "${err_msg}"
         else
             err "${err_msg}"
-            exit 1
+            # shellcheck disable=SC2086
+            exit ${1}
         fi
         return 1
     else
@@ -2278,7 +2279,7 @@ main() {
                 shift
             ;;
             -s | --service)
-                local _a_name_service="$2"
+                local _a_name_service="$(_trim "$2")"
                 shift
             ;;
             -t | --option)
@@ -2323,15 +2324,21 @@ main() {
     # is_file_args пустая, если не задавали аргумент -f (--file-args)
     # Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
 
+    # name_service
     local _a_name_service="${_a_name_service:-${name_service:-wg}}"
+    # path_wg
     local _def_path_wg="/etc/wireguard"
     [ "${_a_name_service}" = "awg" ] && _def_path_wg="/etc/amnezia/amneziawg"
     local _a_path_wg="$(_add_current_dot "${_a_path_wg:-${path_wg:-${_def_path_wg}}}")"
-    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_params:-"$VARS_PARAMS"}")")"
+    # file_params
+    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_params:-${file_params:-$VARS_PARAMS}}")")"
     local _a_file_params="$(realpath -m "${temp_path}")"
-    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_hand_params:-${def_file_hand_params}}")")"
+    # file_hand_params
+    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_hand_params:-${file_hand_params:-${def_file_hand_params}}}")")"
     local _a_file_hand_params="$(realpath -m "${temp_path}")"
+    # path_out
     local temp_path="$(_join_path "${_a_path_wg}" ".clients")"
+    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_path_out:-${path_out:-${def_path_out}}}")")"
     local _a_path_out="$(realpath -m "$(_add_current_dot "${_a_path_out:-${temp_path}}")")"
     local _a_file_rules_firewall="$(_add_current_dot "${_a_file_rules_firewall:-./iptables/default-iptables.rules}")"
     set_var keepalive "0" "${keepalive}"
@@ -2351,9 +2358,9 @@ main() {
         dry_run=0
     fi
     list_all="${list_all:=0}"
-    if [ -n "${is_update_file_args}" ] && [ "${is_update_file_args}" != "0" ]; then
-        # file_args="$(_add_current_dot "${file_args:=${def_file_args}}")"
-        # записать в файл аргументы текущего запуска
+    # Записать аргументы текущего запуска в файл, если его нет, т.е. запустили в 1-й раз,
+    # или указан флаг -u (--update-args)
+    if [ -n "${is_update_file_args}" ] && [ "${is_update_file_args}" != "0" ] || [ ! -f "$file_args" ]; then
         {
             printf "# сохраненные аргументы для запуска\n"
             printf "path_wg=%s\n" "${path_wg}"
