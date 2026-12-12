@@ -206,6 +206,24 @@ is_root() {
     fi
 }
 
+# Подставляет аргументы $1, $2... в строку команды для красивого вывода в dry-run
+# shellcheck disable=SC2154
+_format_pipe_cmd() {
+    local cmd_str="$1"
+    shift
+    # Экранируем двойные кавычки и обратные слеши в шаблоне, чтобы printf не сломался
+    local safe_cmd="$(printf '%s' "$cmd_str" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    local str_hidden="[${pipe_str_hidden:-СКРЫТЫЕ АРГУМЕНТЫ}]"
+    # Запускаем sh в режиме без выполнения (только подстановка переменных в строку)
+    #if [ -n "$pipe_secret" ] && [ "$pipe_secret" = "1" ]; then
+    if [ "$pipe_secret" = "1" ]; then
+      sh -c "printf '%s' \"${safe_cmd}\"" _ "$str_hidden"
+    else
+      sh -c "printf '%s' \"${safe_cmd}\"" _ "$@"
+    fi
+}
+
+#
 exec_cmd() {
     if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
         "$@" > /dev/null 2>&1
@@ -224,6 +242,7 @@ exec_cmd() {
     fi
 }
 
+#
 exec_cmd_with_result() {
     local res=''
     # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
@@ -238,27 +257,43 @@ exec_cmd_with_result() {
     fi
     printf "%s" "${res}"
 }
-
+##
 # USAGE:
 # exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
 # exec_pipe 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678'
+# если надо выполнить обязательно, невзирая на аргумент --dry-run, то
+# dry_run_ignore exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# если надо выполнить с выводом на экран результата выполнения, то
+# pipe_verbose=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# pipe_secret=1 exec_pipe... сигнализирует что в команде есть секреты в режиме dry-run их не выводить
+# pipe_secret=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# pipe_secret_result=1 exec_pipe... сигнализирует что в результате команде есть секреты и в режиме debug результат не выводить
+# Возврат:
+# RC из команды шела
+##
+# shellcheck disable=SC2154
 exec_pipe() {
     local cmd_str="$1"
     local rc=0
     shift
-    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-        sh -c "${cmd_str}" _ "$@" >/dev/null 2>&1
-        local rc=$?
-        # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
-        # if [ "$is_debug" = "0" ]; then
-        #     sh -c "${cmd_str}" _ "$@" >/dev/null 2>&1
-        # else
-        #     printf "${GREEN}" >&2
-        #     sh -c "${cmd_str}" _ "$@" >&2
-        #     printf "${NC}" >&2
-        # fi
+    # Текст команды для выполнения
+    local display_cmd="$(pipe_secret=${pipe_secret} _format_pipe_cmd "${cmd_str}" "$@")"
+    # Выполнить команду если не определен dry_run, или dry_run=0, или dry_run_ignore=1,
+    # т.е. если передан dry_run_ignore=1, то аргумент --dry-run игнорируется и команда выполняется всегда
+    if [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ] || [ "${dry_run_ignore}" = "1" ]; then
+        # Выводим на экран ТОЛЬКО если включен is_debug И явно разрешен вывод (pipe_verbose=1)
+        if [ -n "${is_debug}" ] && [ "${is_debug}" != "0" ] && [ "${pipe_verbose}" = "1" ]; then
+            debug "${display_cmd}"
+            printf "${GREEN}" >&2
+            sh -c "${cmd_str}" _ "$@" >&2
+            rc=$?
+            printf "${NC}" >&2
+        else
+            sh -c "${cmd_str}" _ "$@" >/dev/null 2>&1
+            rc=$?
+        fi
     else
-        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${cmd_str}" >&2
+        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${display_cmd}" >&2
     fi
     return $rc
 }
@@ -266,19 +301,47 @@ exec_pipe() {
 # USAGE:
 # res=$(exec_pipe_with_result 'printf "%s\n" "$1" | grep "$2"' "$string" "$value")
 # res=$(exec_pipe_with_result 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678')
+# если надо выполнить обязательно, невзирая на аргумент --dry-run, то
+# dry_run_ignore exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# если надо выполнить с выводом на экран результата выполнения, то
+# pipe_verbose=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# pipe_secret=1 exec_pipe... сигнализирует что в команде есть секреты в режиме dry-run из не выводить
+# pipe_secret=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# pipe_secret_result=1 exec_pipe... сигнализирует что в результате команде есть секреты и в режиме debug результат не выводить
+# Возврат:
+# Возврат:
+# RC из команды шела
+# shellcheck disable=SC2154
 exec_pipe_with_result() {
     local res=''
     local rc=0
     local cmd_str="$1"
     shift
-    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
+    # Текст команды для выполнения
+    local display_cmd="$(pipe_secret=${pipe_secret} _format_pipe_cmd "${cmd_str}" "$@")"
+    if [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ] || [ "${dry_run_ignore}" = "1" ]; then
+        if [ -n "${is_debug}" ] && [ "${is_debug}" != "0" ] && [ "${pipe_verbose}" = "1" ]; then
+            debug "execute command: ${display_cmd}"
+        fi
         res=$(sh -c "${cmd_str}" _ "$@")
-        local rc=$?
+        rc=$?
         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
-        # debug "${res}"
+        if [ -n "${is_debug}" ] && [ "${is_debug}" != "0" ] && [ "${pipe_verbose}" = "1" ]; then
+            local tmp_res="$(pipe_secret=${pipe_secret_result} _format_pipe_cmd 'result: $1' "${res}")"
+            debug "${tmp_res}"
+        fi
     else
-        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${cmd_str}" >&2
+        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${display_cmd}" >&2
     fi
+    # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
+    #     if [ -n "${is_debug}" ] && [ "${is_debug}" -ne "0" ] && [ "${pipe_verbose}" = "1" ]; then
+    #         debug "exec_pipe_with_result: ${cmd_str}"
+    #     fi
+    #     res=$(sh -c "${cmd_str}" _ "$@")
+    #     rc=$?
+    # else
+    #     printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${cmd_str}" >&2
+    # fi
     printf "%s" "${res}"
     return $rc
 }
@@ -447,7 +510,7 @@ install_packages() {
         fi
         if [ -n "${_cmd_}" ]; then
             debug "install_packages, выполняемая команда: ${_cmd_} ($ttt)"
-            exec_pipe '$1 $2' "${_cmd_}" "${ttt}"
+            pipe_verbose=1 exec_pipe '$1 $2' "${_cmd_}" "${ttt}"
             # или можно так
             # local _cmd_='apk add $1' || local _cmd_='apt-get install -y $1'
             # exec_pipe "${_cmd_}" "${ttt}"
@@ -486,11 +549,20 @@ get_name_sys_service() {
     debug "get_name_sys_service END ====================================="
 }
 
+# Выполнить команду для сервиса wg|awg
+# $1 - команда (start|stop...)
+# shellcheck disable=SC2120
 restart_wg() {
     debug "restart_wg BEGIN ==================================="
     local _srv="$(get_name_sys_service)"
-    debug "restart_wg cmd: service ${_srv} restart"
-    exec_cmd service "${_srv}" 'restart'
+    if [ -z "${1}" ]; then
+        local _cmd="restart"
+    else
+        local _cmd="${1}"
+    fi
+    if [ -n "${_srv}" ]; then
+        exec_pipe 'service $1 $2' "${_srv}" "${_cmd}"
+    fi
     debug "restart_wg END ====================================="
 }
 
@@ -1212,9 +1284,7 @@ INST_SERVER_PORT=${ARG_SERVER_PORT:-$RANDOM_PORT}"
         # shellcheck disable=SC2154
         if command -v "$name_service" > /dev/null 2>&1; then
             # WIREGUARD SERVER PRIVATE KEY
-            dry_run_ignore=1
-            local _priv_key="$(exec_cmd_with_result "$name_service" genkey)"
-            unset dry_run_ignore
+            local _priv_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="...HIDDEN..." exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
         else
             # WIREGUARD SERVER PRIVATE KEY
             local _priv_key=""
@@ -1228,9 +1298,7 @@ INST_SERVER_PRIV_KEY=${_priv_key}"
     # WIREGUARD SERVER PUBLIC KEY
     local _pub_key=''
     if [ -n "${_priv_key}" ]; then
-        dry_run_ignore=1
-        local _pub_key="$(exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
-        unset dry_run_ignore
+        local _pub_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="...HIDDEN..." exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
     fi
     s_config="${s_config}
 INST_SERVER_PUB_KEY=${_pub_key}"
