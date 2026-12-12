@@ -435,16 +435,18 @@ get_value_hand_param(){
             result="$2"
         else
             eval "result=\$$name"
-        fi  # значение по умолчанию ["
+        fi  # значение по умолчанию ""
         res="ARG_$name"
-        #if export | grep "$res" > /dev/null; then
-        #if export | grep -E "^.* $res=\"?(.*)\"?.*$" > /dev/null; then
-        if export | grep -E "^.* $res=\"?(.*)\"?.*$" > /dev/null; then
-            eval "result=\$$res"
-        fi
+        # if export | grep -E "^.* $res=\"?(.*)\"?.*$" > /dev/null; then
+        #     eval "result=\$$res"
+        # fi
+        eval "val=\${$res:-}"
+        if [ -n "$val" ]; then
+            result="$val"
+        fi        
     fi
     debug "Значение переменной $name: $result"
-    debug "get_value_hand_param ENВ =================================="
+    debug "get_value_hand_param END =================================="
     printf "$name=$result"
     return 0
 }
@@ -498,12 +500,8 @@ install_packages() {
     if [ -n "${ttt}" ]; then
         debug "install_packages, os_data: ${os_data}"
         if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ] ; then
-            # exec_cmd apt-get update
-            #local _cmd_="apt-get install -y ${ttt}"0000000
             local _cmd_='apt-get install -y'
         elif [ "${OS}" = 'alpine' ]; then
-            # exec_cmd apk update
-            #local _cmd_="apk add ${ttt}"
             local _cmd_='apk add'
         else
             local _cmd_=''
@@ -725,9 +723,8 @@ init_os() {
         if ! command -v virt-what >/dev/null; then
                 local list_packet="${list_packet} virt-what"
         fi
-        # проверить что установлен sed совместимый с GNU, и если нет, то добавть в список устанавливаемых пакетов
-        sed_vers="$(sed --version | grep 'not GNU')"
-        if [ -n "${sed_vers}" ]; then
+        # проверить что установлен sed совместимый с GNU, и если нет, то добавить в список устанавливаемых пакетов
+        if ! sed --version >/dev/null 2>&1; then
             local list_packet="${list_packet} sed"
         fi
         install_packages "${list_packet}"
@@ -944,7 +941,7 @@ _question() {
 check_ipv4_addr() {
     # debug "check_ipv4_addr arg1: ${1} ========================"
     if [ -n "${1}" ]; then
-        r=$(echo "${1}" | sed -rn "/(^|\s)$ai4(\s|$)/p")
+        r=$(echo "${1}" | sed -En "/(^|\s)$ai4(\s|$)/p")
         # if [ -n "$r" ]; then local res=1; else local res=0; fi
         if [ -n "$r" ]; then
             # валидный адрес
@@ -992,7 +989,7 @@ check_ipv4_mask() {
 check_ipv6_addr() {
     debug "check_ipv6_addr arg1: ${1} =========================="
     if [ -n "${1}" ]; then
-        r=$(echo "${1}" | sed -rn "/(^|\s)(($oi6:){7,7}$oi6|($oi6:){1,7}:|($oi6:){1,6}:$oi6|($oi6:){1,5}(:$oi6){1,2}|($oi6:){1,4}(:$oi6){1,3}|($oi6:){1,3}(:$oi6){1,4}|($oi6:){1,2}(:$oi6){1,5}|$oi6:((:$oi6){1,6})|:((:$oi6){1,7}|:)|fe80:(:$oi6){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}$ai4|($oi6:){1,4}:$ai4)($|\s)/p")
+        r=$(echo "${1}" | sed -En "/(^|\s)(($oi6:){7,7}$oi6|($oi6:){1,7}:|($oi6:){1,6}:$oi6|($oi6:){1,5}(:$oi6){1,2}|($oi6:){1,4}(:$oi6){1,3}|($oi6:){1,3}(:$oi6){1,4}|($oi6:){1,2}(:$oi6){1,5}|$oi6:((:$oi6){1,6})|:((:$oi6){1,7}|:)|fe80:(:$oi6){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}$ai4|($oi6:){1,4}:$ai4)($|\s)/p")
         if [ -n "$r" ]; then
             # валидный адрес
             return 0
@@ -1770,10 +1767,12 @@ wg_install() {
         printf "%s\n" "$(get_value_hand_param "NFT_MAP_ALLOWED_SERVICE_SRC" "")"
     } >> "${file_hand_params}"
     # работа с настройками для iptables
-    if which iptables > /dev/null 2>&1; then
+    #if which iptables > /dev/null 2>&1; then
+    if command -v iptables >/dev/null 2>&1; then
         # shellcheck disable=SC2154
         inst_iptables "${file_rules_firewall}"
-    elif which nft > /dev/null 2>&1; then
+    #elif which nft > /dev/null 2>&1; then
+    elif command -v nft >/dev/null 2>&1; then
         inst_nftables
     else
         err "Нет поддерживаемого файервола (iptables или nftables)."
@@ -2172,7 +2171,7 @@ main() {
         shift
     fi
     # Проверить на допустимость команды, она должна быть одной из списка ARR_CMD
-    local l_cmd="$(echo " ${ARR_CMD} " | sed -rn "s/.*( $cmd ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    local l_cmd="$(echo " ${ARR_CMD} " | sed -En "s/.*( $cmd ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     if [ -z "${l_cmd}" ]; then
         err "Неверная команда: ${cmd}"
         show_help
@@ -2359,7 +2358,7 @@ main() {
     # аргументы, которые не сохраняются, не имеют значений по-умолчанию и не настраиваются предварительно
     if [ "${cmd}" = "client" ]; then
         # проверить на валидность action для cmd client
-        local l_act="$(echo " ${ACTION_CLIENT} " | sed -rn "s/.*( $action ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        local l_act="$(echo " ${ACTION_CLIENT} " | sed -En "s/.*( $action ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
         if [ -z "${l_act}" ]; then
             err "Неверный аргумент --action ( or -a ) ${action}"
             show_help
@@ -2494,7 +2493,7 @@ main() {
                 SERVER_WG_IPV6_MASK="$(get_item_str "${_ip_}" "mask")"
             fi
             # Нормализировать action
-            local _act="$(echo " ${ACTION_CLIENT} " | sed -rn "s/.*( $action ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            local _act="$(echo " ${ACTION_CLIENT} " | sed -En "s/.*( $action ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
             case "${_act}" in
                 a | add | new)
                     action='add'
