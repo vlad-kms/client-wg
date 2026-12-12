@@ -149,28 +149,32 @@ show_help() {
 }
 
 # Вывод всех сообщений
-# $1 - текст сообщения
-# $2 - цвет, по-умолчанию $ORANGE
+# $1 - строки сообщения, может быть несколько
+#
+# $msg_color - цвет для вывода строк, по-умолчанию $ORANGE
 msg() {
     [ -z "$1" ] && return
-    local mess="$@"
+    # local mess="$@"
     # local mess=$*
-    color_b=${2}
-    color_b=${color_b:=$ORANGE}
+    color_b=${msg_color:-$ORANGE}
     color_e=${NC}
-    printf "${color_b}${mess}${color_e}\n" >&2
+    local line
+    for line in "$@"; do
+        [ -n "$line" ] && printf "${color_b}%s${NC}\n" "$line" >&2
+    done    
+    # printf "${color_b}${mess}${color_e}\n" >&2
 }
 
 # Вывод отладочной информации
 debug() {
     if [ -n "${is_debug+x}" ] && [ "${is_debug}" -ne "0" ]; then
-        msg "$@" "$GREEN"
+        msg_color="$GREEN" msg "$@"
     fi
 }
 
 # Вывод ошибок
 err() {
-    msg "$@" "${RED}"
+    msg_color="${RED}" msg "$@"
 }
 
 set_var() {
@@ -437,15 +441,11 @@ get_value_hand_param(){
             eval "result=\$$name"
         fi  # значение по умолчанию ""
         res="ARG_$name"
-        # if export | grep -E "^.* $res=\"?(.*)\"?.*$" > /dev/null; then
-        #     eval "result=\$$res"
-        # fi
         eval "val=\${$res:-}"
         if [ -n "$val" ]; then
             result="$val"
         fi        
     fi
-    debug "Значение переменной $name: $result"
     debug "get_value_hand_param END =================================="
     printf "$name=$result"
     return 0
@@ -457,7 +457,6 @@ get_value_hand_param(){
 parse_options() {
     debug "parse_options BEGIN ==================================="
     local ttt="$@"
-    debug "parse_options args: ${ttt}"
     _prefix="$2"
     args="$1"
     allowed_list="$3"
@@ -473,7 +472,6 @@ parse_options() {
         # убрать пробелы - аналог trim
         part="$(_trim "$part")"
         if [ -n "$part" ]; then
-            debug "part: $part"
             if ! parse_option "$part" "$_prefix" "$allowed_list" > /dev/null; then
                 res=1
             fi
@@ -677,7 +675,7 @@ check_os() {
 # $2    - имя переменной
 # $3    - значение по-умолчанию
 get_item_str() {
-    debug "get_item_str BEGIN --- arg1: ${1} ;;; arg2: $2 ;;; arg3: $3 ==========================="
+    debug "get_item_str BEGIN"
     if [ -n "${1}" ]; then
         local val="$(echo "${1}" | sed -En "s/^(.*[; \t])??(${2})\s*=\s*([^'\";][^; ]*|[\"][^\"]*\"|['][^']*')[; \t]?.*$/\3/p")"
         if [ -z "${val}" ]; then
@@ -696,7 +694,7 @@ get_item_str() {
         printf ''
         local res=1
     fi
-    debug "get_item_str END --- val: ${val}; res: ${res} ==========================="
+    debug "get_item_str END ==========================="
     return $res
 }
 
@@ -1252,8 +1250,8 @@ INST_SERVER_WG_IPV4=${INST_SERVER_WG_IPV4:=${DEF_SERVER_WG_IPV4}}/${INST_SERVER_
     # WIREGUARD SERVER IPv6/MASK
     # INST_SERVER_WG_IPV6 загружена из файла --config, и затем переопределена аргументом --ip6 (если он передан скрипту)
     # INST_SERVER_WG_IPV6_MASK загружена из файла --config, и затем переопределена аргументом --ip6 (если он передан скрипту)
-    local _ip6="${ARG_SERVER_WG_IPV6:-${DEF_SERVER_WG_IPV6}}"
-    local _ip6_m="${ARG_SERVER_WG_IPV6_MASK:-${DEF_SERVER_WG_IPV6_MASK}}"
+    local _ip6="$(get_item_str "$(get_value_hand_param 'SERVER_WG_IPV6' "${DEF_SERVER_WG_IPV6}")" 'SERVER_WG_IPV6')"
+    local _ip6_m="$(get_item_str "$(get_value_hand_param 'SERVER_WG_IPV6_MASK' "${DEF_SERVER_WG_IPV6_MASK}")" 'SERVER_WG_IPV6_MASK')"
     #if [ -n "${_ip6//[^[:space:]]+/x}" ]; then
     if [ -n "${_ip6}" ] && [ -n "${_ip6_m}" ]; then
         _ip6="${_ip6}/$_ip6_m";
@@ -1267,15 +1265,16 @@ INST_SERVER_WG_IPV6=${_ip6}"
     # то берется случайное число из диапазона 49152-65535
     RANDOM_PORT=$(shuf -i49152-65535 -n1)
     s_config="${s_config}
-INST_SERVER_PORT=${ARG_SERVER_PORT:-$RANDOM_PORT}"
-#TODO MARK 1
+INST_$(get_value_hand_param 'SERVER_PORT' "$RANDOM_PORT")"
+# INST_SERVER_PORT=${ARG_SERVER_PORT:-$RANDOM_PORT}"
     # PRIVATE and PUBLIC KEY SERVER
     # INST_SERVER_PRIV_KEY
     # 1) высший приоритет: определяется аргументом --option SERVER_PRIV_KEY=<value>
     # 2) за ним берется из конфига, если он не пуст, то берем его
     # 3) если оба пусты, то сгенерировать
     if [ -n "$ARG_SERVER_PRIV_KEY" ]; then
-        INST_SERVER_PRIV_KEY="$ARG_SERVER_PRIV_KEY"
+        # INST_SERVER_PRIV_KEY="$ARG_SERVER_PRIV_KEY"
+        INST_SERVER_PRIV_KEY="$(get_item_str "$(get_value_hand_param 'SERVER_PRIV_KEY')" 'SERVER_PRIV_KEY')"
     fi
     if [ -z "$INST_SERVER_PRIV_KEY" ]; then
         # shellcheck disable=SC2154
