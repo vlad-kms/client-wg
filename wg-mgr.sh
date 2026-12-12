@@ -61,6 +61,7 @@ DEF_SERVER_PORT=32124
 DEF_CLIENT_DNS=1.1.1.1,1.0.0.1
 DEF_ALLOWED_IPS=0.0.0.0/0,::/0
 
+HIDDEN_STR='.HIDDEN.'
 is_debug=0
 
 file_sysctl='/etc/sysctl.d/wg.conf'
@@ -153,15 +154,15 @@ show_help() {
 #
 # $msg_color - цвет для вывода строк, по-умолчанию $ORANGE
 msg() {
-    [ -z "$1" ] && return
+    [ $# -eq 0 ] && return
     # local mess="$@"
     # local mess=$*
     color_b=${msg_color:-$ORANGE}
     color_e=${NC}
     local line
     for line in "$@"; do
-        [ -n "$line" ] && printf "${color_b}%s${NC}\n" "$line" >&2
-    done    
+        printf "${color_b}%s${NC}\n" "$line" >&2
+    done
     # printf "${color_b}${mess}${color_e}\n" >&2
 }
 
@@ -217,14 +218,20 @@ _format_pipe_cmd() {
     shift
     # Экранируем двойные кавычки и обратные слеши в шаблоне, чтобы printf не сломался
     local safe_cmd="$(printf '%s' "$cmd_str" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-    local str_hidden="[${pipe_str_hidden:-СКРЫТЫЕ АРГУМЕНТЫ}]"
+    local str_hidden="[${pipe_str_hidden:-$HIDDEN_STR}]"
     # Запускаем sh в режиме без выполнения (только подстановка переменных в строку)
     #if [ -n "$pipe_secret" ] && [ "$pipe_secret" = "1" ]; then
     if [ "$pipe_secret" = "1" ]; then
-      sh -c "printf '%s' \"${safe_cmd}\"" _ "$str_hidden"
-    else
-      sh -c "printf '%s' \"${safe_cmd}\"" _ "$@"
+        local arg
+        local count=$#
+        set --
+        while [ $count -gt 0 ]; do
+            set -- "$@" "$str_hidden"
+            count=$((count - 1))
+        done
+        # sh -c "printf '%s' \"${safe_cmd}\"" _ "$str_hidden"
     fi
+    sh -c "printf '%s' \"${safe_cmd}\"" _ "$@"
 }
 
 #
@@ -389,7 +396,7 @@ parse_option() {
             case "$name" in
                 ''|*[!a-zA-Z0-9_]*)
                     is_export=0
-                    msg "Пропускаем строку '${line}'. '$name' is NOT valid name variable" "${DCYAN}"
+                    msg_color="${DCYAN}" msg "Пропускаем строку '${line}'. '$name' is NOT valid name variable"
                 ;;
                 *)
                     # не валидное имя переменной
@@ -408,7 +415,7 @@ parse_option() {
             fi
         ;;
         *)
-            msg "Пропускаем строку '${line}'. Неверный формат, д.б. NAME=VALUE" "${DCYAN}"
+            msg_color="${DCYAN}" msg "Пропускаем строку '${line}'. Неверный формат, д.б. NAME=VALUE"
             is_export=0
         ;;
     esac
@@ -557,7 +564,7 @@ restart_wg() {
         local _cmd="${1}"
     fi
     if [ -n "${_srv}" ]; then
-        exec_pipe 'service $1 $2' "${_srv}" "${_cmd}"
+        pipe_verbose=1 exec_pipe 'service $1 $2' "${_srv}" "${_cmd}"
     fi
     debug "restart_wg END ====================================="
 }
@@ -1280,7 +1287,7 @@ INST_$(get_value_hand_param 'SERVER_PORT' "$RANDOM_PORT")"
         # shellcheck disable=SC2154
         if command -v "$name_service" > /dev/null 2>&1; then
             # WIREGUARD SERVER PRIVATE KEY
-            local _priv_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="...HIDDEN..." exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
+            local _priv_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
         else
             # WIREGUARD SERVER PRIVATE KEY
             local _priv_key=""
@@ -1294,7 +1301,7 @@ INST_SERVER_PRIV_KEY=${_priv_key}"
     # WIREGUARD SERVER PUBLIC KEY
     local _pub_key=''
     if [ -n "${_priv_key}" ]; then
-        local _pub_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="...HIDDEN..." exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
+        local _pub_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
     fi
     s_config="${s_config}
 INST_SERVER_PUB_KEY=${_pub_key}"
@@ -2315,8 +2322,11 @@ main() {
     cmd=${cmd:-install}
     # is_file_args пустая, если не задавали аргумент -f (--file-args)
     # Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
-    local _a_name_service="${_a_name_service:-wg}"
-    local _a_path_wg="$(_add_current_dot "${_a_path_wg:-/etc/wireguard}")"
+
+    local _a_name_service="${_a_name_service:-${name_service:-wg}}"
+    local _def_path_wg="/etc/wireguard"
+    [ "${_a_name_service}" = "awg" ] && _def_path_wg="/etc/amnezia/amneziawg"
+    local _a_path_wg="$(_add_current_dot "${_a_path_wg:-${path_wg:-${_def_path_wg}}}")"
     local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_params:-"$VARS_PARAMS"}")")"
     local _a_file_params="$(realpath -m "${temp_path}")"
     local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_hand_params:-${def_file_hand_params}}")")"
