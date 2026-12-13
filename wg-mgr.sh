@@ -38,6 +38,8 @@ RED="${DRED}"
 OS_RELEASE="/etc/os-release"
 ARR_CMD='install uninstall client prepare'
 ARR_NAME_SERVICE='wg awg'
+AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES"
+
 ACTION_CLIENT='a add new d del delete list l count c'
 ACTION_CLIENT_ADD='a add new'
 ACTION_CLIENT_DEL='d del delete'
@@ -60,11 +62,34 @@ DEF_SERVER_WG_IPV6_MASK=
 DEF_SERVER_PORT=32124
 DEF_CLIENT_DNS=1.1.1.1,1.0.0.1
 DEF_ALLOWED_IPS=0.0.0.0/0,::/0
+# DEF_CLIENT_MTU=1220
 
+# значения обфускации по умолчанию. Рабочий набор параметров (с маскировкой под QUIC)
+DEF_AWG_JC=5
+DEF_AWG_JMIN=64
+DEF_AWG_JMAX=512
+DEF_AWG_S1=42
+DEF_AWG_S2=88
+DEF_AWG_S3=31
+DEF_AWG_S4=64
+DEF_AWG_H1=1482910452
+DEF_AWG_H2=2819401283
+DEF_AWG_H3=3591028471
+DEF_AWG_H4=1928374655
+DEF_AWG_I1='<b 0xc00000000108><r 16><b 0x00010000><r 64>'
+DEF_AWG_I2=''
+DEF_AWG_I3=''
+DEF_AWG_I4=''
+DEF_AWG_I5=''
+DEF_AWG_RANDOM_TRAILERS=on
+DEF_AWG_DISABLE_COOKIES=on
+
+HIDDEN_STR='<<...HIDDEN...>>'
 is_debug=0
 
 file_sysctl='/etc/sysctl.d/wg.conf'
 def_file_hand_params="./hand_params.conf"
+def_path_out="./clients"
 file_args='./last-args.conf'
 is_file_args=''
 
@@ -110,7 +135,7 @@ show_help() {
     msg "            -i, --wg-nic <nic_name>        - имя интерфейса сервера для подключения клиента"
     msg "                --ip4 <address/mask>       - IPv4 (ip/mask) клиента"
     msg "                --ip6 <address/mask>       - IPv6 (ip/mask) клиента"
-    msg "            -e, --allowed-ips <network>    - список ip адресов, которым разрешен доступ в формате 1.1.1.0/24,fdoo::0/64,2.2.2.2/32"
+    msg "            -e, --allowed-ips, allowed_ips <network> - список ip адресов, которым разрешен доступ в формате 1.1.1.0/24,fdoo::0/64,2.2.2.2/32"
     msg "                                             по-умолчанию только адрес клиента"
     msg "                --dns <dns1,dns2>          - список ip адресов DNS"
     msg "            -n, --name <name client>       - имя клиента"
@@ -149,28 +174,66 @@ show_help() {
 }
 
 # Вывод всех сообщений
-# $1 - текст сообщения
-# $2 - цвет, по-умолчанию $ORANGE
+# $1 - строки сообщения, может быть несколько
+#
+# $msg_color - цвет для вывода строк, по-умолчанию $ORANGE
+# пересенные среды:
+#   $secret_after_equal - после первого знака '=' вывести строку замены HIDDEN_STR
+#   $pipe_str_hidden - переопределяет строку замены HIDDEN_STR
 msg() {
-    [ -z "$1" ] && return
-    local mess="$@"
-    # local mess=$*
-    color_b=${2}
-    color_b=${color_b:=$ORANGE}
-    color_e=${NC}
-    printf "${color_b}${mess}${color_e}\n" >&2
+    [ $# -eq 0 ] && return
+    local color_b=${msg_color:-$ORANGE}
+    local color_e=${NC}
+    local line
+    local name=""
+    local value=""
+    local s=''
+    for line in "$@"; do
+        local str="$line"
+        # обработать строку в зависимости от переменных среды
+        local str_hid="${pipe_str_hidden:-$HIDDEN_STR}"
+        if [ -n "$secret_after_equal" ] && [ "$secret_after_equal" = "1" ]; then
+            # строку вида NAME=value заменяем значением NAME=<переменной $str_hid
+            case "$line" in
+                *=*)
+                    name="${str%%=*}"
+                    value="${str#*=}"
+                    if [ -n "$value" ]; then
+                        str="$name=${str_hid}"
+                    else
+                        str="$name"
+                    fi
+                ;;
+                *)
+                    name="${str}"
+                    value=""
+                ;;
+            esac            
+            if [ -n "$value" ]; then
+                str="$name=$str_hid"
+            else
+                str="$name"
+            fi
+        fi
+        if [ -n "$secret_msg" ] && [ "$secret_msg" = "1" ]; then
+            if [ -n "$str" ]; then
+                str="$str_hid"
+            fi
+        fi
+        printf "${color_b}%s${NC}\n" "$str" >&2
+    done
 }
 
 # Вывод отладочной информации
 debug() {
     if [ -n "${is_debug+x}" ] && [ "${is_debug}" -ne "0" ]; then
-        msg "$@" "$GREEN"
+        msg_color="$GREEN" msg "$@"
     fi
 }
 
 # Вывод ошибок
 err() {
-    msg "$@" "${RED}"
+    msg_color="${RED}" msg "$@"
 }
 
 set_var() {
@@ -206,6 +269,34 @@ is_root() {
     fi
 }
 
+_escape_sq() {
+    printf "%s" "$1" | sed "s/'/'\\\\''/g"
+}
+
+# Подставляет аргументы $1, $2... в строку команды для красивого вывода в dry-run
+# shellcheck disable=SC2154
+_format_pipe_cmd() {
+    local cmd_str="$1"
+    shift
+    # Экранируем двойные кавычки и обратные слеши в шаблоне, чтобы printf не сломался
+    local safe_cmd="$(printf '%s' "$cmd_str" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+    local str_hidden="[${pipe_str_hidden:-$HIDDEN_STR}]"
+    # Запускаем sh в режиме без выполнения (только подстановка переменных в строку)
+    #if [ -n "$pipe_secret" ] && [ "$pipe_secret" = "1" ]; then
+    if [ "$pipe_secret" = "1" ]; then
+        local arg
+        local count=$#
+        set --
+        while [ $count -gt 0 ]; do
+            set -- "$@" "$str_hidden"
+            count=$((count - 1))
+        done
+        # sh -c "printf '%s' \"${safe_cmd}\"" _ "$str_hidden"
+    fi
+    sh -c "printf '%s' \"${safe_cmd}\"" _ "$@"
+}
+
+#
 exec_cmd() {
     if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
         "$@" > /dev/null 2>&1
@@ -224,6 +315,7 @@ exec_cmd() {
     fi
 }
 
+#
 exec_cmd_with_result() {
     local res=''
     # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
@@ -238,43 +330,93 @@ exec_cmd_with_result() {
     fi
     printf "%s" "${res}"
 }
-
+##
 # USAGE:
 # exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
 # exec_pipe 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678'
+# если надо выполнить обязательно, невзирая на аргумент --dry-run, то
+# dry_run_ignore exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# если надо выполнить с выводом на экран результата выполнения, то
+# pipe_verbose=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# pipe_secret=1 exec_pipe... сигнализирует что в команде есть секреты в режиме dry-run их не выводить
+# pipe_secret=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# pipe_secret_result=1 exec_pipe... сигнализирует что в результате команде есть секреты и в режиме debug результат не выводить
+# Возврат:
+# RC из команды шела
+##
+# shellcheck disable=SC2154
 exec_pipe() {
     local cmd_str="$1"
+    local rc=0
     shift
-    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-        sh -c "${cmd_str}" _ "$@" >/dev/null 2>&1
-        # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
-        # if [ "$is_debug" = "0" ]; then
-        #     sh -c "${cmd_str}" _ "$@" >/dev/null 2>&1
-        # else
-        #     printf "${GREEN}" >&2
-        #     sh -c "${cmd_str}" _ "$@" >&2
-        #     printf "${NC}" >&2
-        # fi
+    # Текст команды для выполнения
+    local display_cmd="$(pipe_secret=${pipe_secret} _format_pipe_cmd "${cmd_str}" "$@")"
+    # Выполнить команду если не определен dry_run, или dry_run=0, или dry_run_ignore=1,
+    # т.е. если передан dry_run_ignore=1, то аргумент --dry-run игнорируется и команда выполняется всегда
+    if [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ] || [ "${dry_run_ignore}" = "1" ]; then
+        # Выводим на экран ТОЛЬКО если включен is_debug И явно разрешен вывод (pipe_verbose=1)
+        if [ -n "${is_debug}" ] && [ "${is_debug}" != "0" ] && [ "${pipe_verbose}" = "1" ]; then
+            debug "${display_cmd}"
+            printf "${GREEN}" >&2
+            sh -c "${cmd_str}" _ "$@" >&2
+            rc=$?
+            printf "${NC}" >&2
+        else
+            sh -c "${cmd_str}" _ "$@" >/dev/null 2>&1
+            rc=$?
+        fi
     else
-        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${cmd_str}" >&2
+        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${display_cmd}" >&2
     fi
+    return $rc
 }
 
 # USAGE:
 # res=$(exec_pipe_with_result 'printf "%s\n" "$1" | grep "$2"' "$string" "$value")
 # res=$(exec_pipe_with_result 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678')
+# если надо выполнить обязательно, невзирая на аргумент --dry-run, то
+# dry_run_ignore exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# если надо выполнить с выводом на экран результата выполнения, то
+# pipe_verbose=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# pipe_secret=1 exec_pipe... сигнализирует что в команде есть секреты в режиме dry-run из не выводить
+# pipe_secret=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# pipe_secret_result=1 exec_pipe... сигнализирует что в результате команде есть секреты и в режиме debug результат не выводить
+# Возврат:
+# Возврат:
+# RC из команды шела
+# shellcheck disable=SC2154
 exec_pipe_with_result() {
     local res=''
+    local rc=0
     local cmd_str="$1"
     shift
-    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
+    # Текст команды для выполнения
+    local display_cmd="$(pipe_secret=${pipe_secret} _format_pipe_cmd "${cmd_str}" "$@")"
+    if [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ] || [ "${dry_run_ignore}" = "1" ]; then
+        if [ -n "${is_debug}" ] && [ "${is_debug}" != "0" ] && [ "${pipe_verbose}" = "1" ]; then
+            debug "execute command: ${display_cmd}"
+        fi
         res=$(sh -c "${cmd_str}" _ "$@")
+        rc=$?
         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
-        # debug "${res}"
+        if [ -n "${is_debug}" ] && [ "${is_debug}" != "0" ] && [ "${pipe_verbose}" = "1" ]; then
+            local tmp_res="$(pipe_secret=${pipe_secret_result} _format_pipe_cmd 'result: $1' "${res}")"
+            debug "${tmp_res}"
+        fi
     else
-        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${cmd_str}" >&2
+        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${display_cmd}" >&2
     fi
+    # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
+    #     if [ -n "${is_debug}" ] && [ "${is_debug}" -ne "0" ] && [ "${pipe_verbose}" = "1" ]; then
+    #         debug "exec_pipe_with_result: ${cmd_str}"
+    #     fi
+    #     res=$(sh -c "${cmd_str}" _ "$@")
+    #     rc=$?
+    # else
+    #     printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${cmd_str}" >&2
+    # fi
     printf "%s" "${res}"
+    return $rc
 }
 
 # Проверить что строка $1 есть как отдельное слово в строке $2
@@ -298,25 +440,49 @@ str_in_strings() {
 
 # $1 - строка вида 'NAME1=VAL1'
 # $2 - Префикс для имени экспортируемой переменной, $2$NAME
-# $3 - список через пробелы разрешенных NAME, например 'install delete name_val1'
+# $3 - список через пробелы разрешенных NAME, например 'install delete name_val1'. Если он пустой, то все можно
 parse_option() {
     debug "parse_option BEGIN ==================================="
-    local ttt="$@"
-    debug "parse_option args: ${ttt}"
     if [ -z "$1" ]; then printf ""; return 1; fi
-    line="$1"
-    allowed_cmd="$3"
+    local line="$1"
+    local _prefix="$2"
+    local allowed_cmd="$3"
+    local is_export=0;
+    local name="";
+    local value="";
     case $1 in
         *=*)
             # распарсить Name= val на 'Name' и 'val'
-            # trim пробелы
-            local name="$(_trim "${line%%=*}")"
-            local value="$(_trim "${line#*=}")"
+            # убираем ведущие и завершающие пробелы
+            name="$(_trim "${line%%=*}")"
+            value="$(_trim "${line#*=}")"
+            # Снимаем обрамляющие одинарные '...' или двойные "..." кавычки
+            case "$value" in
+                # \'*\') — шаблон для строк, которые начинаются и заканчиваются на одинарную кавычку ('...'). Обратный слэш экранирует кавычку, чтобы оболочка не восприняла её как начало строкового литерала.
+                \'*\')
+                    if [ "${#value}" -ge 2 ]; then
+                        # удаляет первый символ из начала строки, если это одинарная кавычка (параметрическая подстановка # отрезает кратчайшее совпадение слева).
+                        value="${value#\'}"
+                        # удаляет последний символ с конца строки, если это одинарная кавычка (параметрическая подстановка % отрезает кратчайшее совпадение справа).
+                        value="${value%\'}"
+                    fi
+                ;;
+                # \'*\') — шаблон для строк, которые начинаются и заканчиваются на двойную кавычку ("..."). Обратный слэш экранирует кавычку, чтобы оболочка не восприняла её как начало строкового литерала.
+                \"*\")
+                    if [ "${#value}" -ge 2 ]; then
+                        # удаляет первый символ из начала строки, если это одинарная кавычка (параметрическая подстановка # отрезает кратчайшее совпадение слева).
+                        value="${value#\"}"
+                        # удаляет последний символ с конца строки, если это одинарная кавычка (параметрическая подстановка % отрезает кратчайшее совпадение справа).
+                        value="${value%\"}"
+                   fi
+                ;;
+            esac
+
             # проверить , что Name состоит из [a-zA-Z_0-9]
             case "$name" in
                 ''|*[!a-zA-Z0-9_]*)
                     is_export=0
-                    msg "Пропускаем строку '${line}'. '$name' is NOT valid name variable" "${DCYAN}"
+                    msg_color="${DCYAN}" msg "Пропускаем строку '${line}'. '$name' is NOT valid name variable"
                 ;;
                 *)
                     # не валидное имя переменной
@@ -335,29 +501,30 @@ parse_option() {
             fi
         ;;
         *)
-            msg "Пропускаем строку '${line}'. Неверный формат, д.б. NAME=VALUE" "${DCYAN}"
+            msg_color="${DCYAN}" msg "Пропускаем строку '${line}'. Неверный формат, д.б. NAME=VALUE"
             is_export=0
         ;;
     esac
     # shellcheck disable=SC2086
+    local res=1
     if [ $is_export -eq 1 ]; then
-        res=0
-        debug "$2$name=$value"
-        export "$2$name=$value"
-    else
-        res=1
+        local res=0
+        secret_after_equal=1 debug  "${_prefix}$name=<value>"
+        export "${_prefix}$name=$value"
     fi
     debug "parse_option END ====================================="
     # shellcheck disable=SC2086
     return $res
 }
 
+# Вычисляет переменную. Проверяет есть ли переменная ARG_$1 и если да, то берет ее значение
+# иначе берет значение параметра $2, т.е. $2 - это значение по-умолчанию
 # $1 - имя переменной
 # $2 - значение переменной
 get_value_hand_param(){
     debug "get_value_hand_param BEGIN ================================"
-    local ttt="$@"
-    debug "get_value_hand_param args: ${ttt}"
+    # local ttt="$@"
+    # debug "get_value_hand_param args: ${ttt}"
     result=""
     if [ -n "$1" ]; then
         local name="$1"
@@ -366,97 +533,131 @@ get_value_hand_param(){
             result="$2"
         else
             eval "result=\$$name"
-        fi  # значение по умолчанию ["
+        fi  # значение по умолчанию ""
         res="ARG_$name"
-        #if export | grep "$res" > /dev/null; then
-        #if export | grep -E "^.* $res=\"?(.*)\"?.*$" > /dev/null; then
-        if export | grep -E "^.* $res=\"?(.*)\"?.*$" > /dev/null; then
-            eval "result=\$$res"
-        fi
+        eval "val=\${$res:-}"
+        if [ -n "$val" ]; then
+            result="$val"
+        fi        
     fi
-    debug "Значение переменной $name: $result"
-    debug "get_value_hand_param ENВ =================================="
+    debug "get_value_hand_param END =================================="
     printf "$name=$result"
     return 0
 }
 
 # $1 - строка вида 'NAME1=VAL1; NAME2 = VAL2; ' || 'NAME1=VAL1' || 'NAME1 = VAL1'
 # $2 - Префикс для имени экспортируемой переменной, $2$NAME
-# $3 - список через пробелы разрешенных NAME, например 'install delete name_val1'
+# $3 - список через пробелы разрешенных NAME, например 'install delete name_val1'. Если он пустой, то все можно
 parse_options() {
     debug "parse_options BEGIN ==================================="
-    local ttt="$@"
-    debug "parse_options args: ${ttt}"
-    _prefix="$2"
-    args="$1"
-    allowed_list="$3"
+    local _prefix="$2"
+    local args="$1"
+    local allowed_list="$3"
+    local res=0
+
+    # Разбиваем строку по ';' ТОЛЬКО вне одинарных и двойных кавычек
+    local parts
+    parts=$(printf "%s" "$args" | awk '
+    {
+        in_sq = 0; in_dq = 0; buf = "";
+        n = length($0);
+        for (i = 1; i <= n; i++) {
+            c = substr($0, i, 1);
+            if (c == "\047" && !in_dq) {
+                in_sq = !in_sq;
+                buf = buf c;
+            } else if (c == "\"" && !in_sq) {
+                in_dq = !in_dq;
+                buf = buf c;
+            } else if (c == ";" && !in_sq && !in_dq) {
+                print buf;
+                buf = "";
+            } else {
+                buf = buf c;
+            }
+        }
+        if (length(buf) > 0) print buf;
+    }')
     # Сохраняем исходный IFS
-    OLD_IFS="$IFS"
-    IFS=';'
+    local OLD_IFS="$IFS"
+    IFS='
+'
+    set -f
     # shellcheck disable=SC2086
-    set -- $args  # устанавливаем позиционные параметры
-    IFS="$OLD_IFS"  # восстанавливаем IFS
-    # разбить строку на части, разделитель ';' и распарсить полученные параметры
-    res=0
+    set -- $parts
+    set +f
+    IFS="$OLD_IFS"
+    local part
     for part in "$@"; do
-        # убрать пробелы - аналог trim
         part="$(_trim "$part")"
         if [ -n "$part" ]; then
-            debug "part: $part"
             if ! parse_option "$part" "$_prefix" "$allowed_list" > /dev/null; then
                 res=1
             fi
         fi
     done
+    # set -f
+    # # Сохраняем исходный IFS
+    # local OLD_IFS="$IFS"
+    # IFS=';'
+    # # shellcheck disable=SC2086
+    # set -- $args  # устанавливаем позиционные параметры
+    # IFS="$OLD_IFS"  # восстанавливаем IFS
+    # set +f
+    # # разбить строку на части, разделитель ';' и распарсить полученные параметры
+    # for part in "$@"; do
+    #     # убрать пробелы - аналог trim
+    #     part="$(_trim "$part")"
+    #     if [ -n "$part" ]; then
+    #         if ! parse_option "$part" "$_prefix" "$allowed_list" > /dev/null; then
+    #             res=1
+    #         fi
+    #     fi
+    # done
     debug "parse_options END ====================================="
     # shellcheck disable=SC2086
     return $res
 }
 
-# 
+# Установка пакетов из списка
+# usage:
+# install_packages curl git bzip
 install_packages() {
     debug "install_packages BEGIN ==================================="
+    local rc=0
     local ttt="$@"
     debug "install_packages, args: ${ttt}"
     if [ -z "${OS}" ] || [ -z "${VERSION_ID}" ]; then
         local os_data="$(check_os 2)"
-        OS="$(get_item_str "${os_data}" 'os')"
+        OS="$(get_item_str "${os_data}" 'id')"
         VERSION_ID="$(get_item_str "${os_data}" 'version_id')"
     fi
     if [ -n "${ttt}" ]; then
         debug "install_packages, os_data: ${os_data}"
         if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ] ; then
-            # exec_cmd apt-get update
-            local _cmd_="apt-get install -y ${ttt}"
+            local _cmd_='apt-get install -y'
         elif [ "${OS}" = 'alpine' ]; then
-            # exec_cmd apk update
-            local _cmd_="apk add ${ttt}"
+            local _cmd_='apk add'
         else
             local _cmd_=''
         fi
         if [ -n "${_cmd_}" ]; then
-            debug "install_packages, выполняемая команда: ${_cmd_}"
-            if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-                if [ -z "${is_debug}" ] || [ "${is_debug}" -eq "0" ]; then
-                    ${_cmd_} > /dev/null
-                else
-                    printf "${GREEN}"
-                    ${_cmd_} >&2
-                    printf "${NC}"
-                fi
-                local _res_=$?
-                debug "_res_: $_res_"
-                if [ "${_res_}" -ne "0" ]; then
-                    err "Ошибка установки пакетов: '${_cmd_}'"
-                    err "Проверьте подключение к интернету и настройки пакетного менеджера."
-                    exit 1
-                fi
-            else
-                printf "${PURPLE}Выполнить команду: '${_cmd_}'${NC}\n" 1>&2
+            debug "install_packages, выполняемая команда: ${_cmd_} ($ttt)"
+            pipe_verbose=1 exec_pipe '$1 $2' "${_cmd_}" "${ttt}"
+            # или можно так
+            # local _cmd_='apk add $1' || local _cmd_='apt-get install -y $1'
+            # exec_pipe "${_cmd_}" "${ttt}"
+            local rc=$?
+            debug "rc: $rc"
+            if [ "${rc}" -ne "0" ]; then
+                err "Ошибка установки пакетов: '${_cmd_}' ${ttt}"
+                err "Проверьте подключение к интернету и настройки пакетного менеджера."
+                exit 1
             fi
         fi
     fi
     debug "install_packages END --==================================="
+    return $rc
 }
 
 # Вернуть имя сервиса в зависимости от OS, $name_service(wg || awg) и имени интерфейса $WG_NIC 
@@ -464,7 +665,7 @@ get_name_sys_service() {
     debug "get_name_sys_service BEGIN ==================================="
     if [ -z "${OS}" ] || [ -z "${VERSION_ID}" ]; then
         local os_data="$(check_os 2)"
-        OS="$(get_item_str "${os_data}" 'os')"
+        OS="$(get_item_str "${os_data}" 'id')"
     fi
     local _sn='wg-quick'
     # shellcheck disable=SC2154
@@ -481,11 +682,20 @@ get_name_sys_service() {
     debug "get_name_sys_service END ====================================="
 }
 
+# Выполнить команду для сервиса wg|awg
+# $1 - команда (start|stop...)
+# shellcheck disable=SC2120
 restart_wg() {
     debug "restart_wg BEGIN ==================================="
     local _srv="$(get_name_sys_service)"
-    debug "restart_wg cmd: service ${_srv} restart"
-    exec_cmd service "${_srv}" 'restart'
+    if [ -z "${1}" ]; then
+        local _cmd="restart"
+    else
+        local _cmd="${1}"
+    fi
+    if [ -n "${_srv}" ]; then
+        pipe_verbose=1 exec_pipe 'service $1 $2' "${_srv}" "${_cmd}"
+    fi
     debug "restart_wg END ====================================="
 }
 
@@ -512,6 +722,25 @@ _validate_int() {
     if [ "$?" = "0" ]; then return 0; fi
     #if expr 0 + $v 2>/dev/null >&2; then return 0; fi
     return 1
+}
+
+# Валидация MTU
+_validate_mtu() {
+    local _val="$1"
+    [ -z "${_val}" ] && return 1
+    local _min_mtu=576
+    # if [ -n "${use_ipv6}" ] && [ "${use_ipv6}" != "0" ] && [ -z "$ipv4" ]; then
+    if [ -n "${use_ipv6}" ] && [ "${use_ipv6}" != "0" ]; then
+        _min_mtu=1280
+    fi
+    local _max_mtu=9000
+    if _validate_int "${_val}" && [ "${_val}" -ge "${_min_mtu}" ] 2>/dev/null && [ "${_val}" -le "${_max_mtu}" ] 2>/dev/null; then
+        printf "%s" "${_val}"
+        return 0
+    else
+        msg "Некорректное значение MTU: '${_val}' (допустимый диапазон: ${_min_mtu}-${_max_mtu})."
+        return 1
+    fi
 }
 
 # проверить OS:
@@ -602,7 +831,7 @@ check_os() {
 # $2    - имя переменной
 # $3    - значение по-умолчанию
 get_item_str() {
-    debug "get_item_str BEGIN --- arg1: ${1} ;;; arg2: $2 ;;; arg3: $3 ==========================="
+    debug "get_item_str BEGIN"
     if [ -n "${1}" ]; then
         local val="$(echo "${1}" | sed -En "s/^(.*[; \t])??(${2})\s*=\s*([^'\";][^; ]*|[\"][^\"]*\"|['][^']*')[; \t]?.*$/\3/p")"
         if [ -z "${val}" ]; then
@@ -621,7 +850,7 @@ get_item_str() {
         printf ''
         local res=1
     fi
-    debug "get_item_str END --- val: ${val}; res: ${res} ==========================="
+    debug "get_item_str END ==========================="
     return $res
 }
 
@@ -648,9 +877,8 @@ init_os() {
         if ! command -v virt-what >/dev/null; then
                 local list_packet="${list_packet} virt-what"
         fi
-        # проверить что установлен sed совместимый с GNU, и если нет, то добавть в список устанавливаемых пакетов
-        sed_vers="$(sed --version | grep 'not GNU')"
-        if [ -n "${sed_vers}" ]; then
+        # проверить что установлен sed совместимый с GNU, и если нет, то добавить в список устанавливаемых пакетов
+        if ! sed --version >/dev/null 2>&1; then
             local list_packet="${list_packet} sed"
         fi
         install_packages "${list_packet}"
@@ -787,15 +1015,15 @@ _join_path() {
 # ${2} (обязательный) - имя файла для проверки
 # ${3} (не обязательный) - сообщение об ошибке, по-умолчанию: Невозможно найти файл ${2}
 check_file_exists() {
-    local err_msg="${3}"
-    local err_msg="${err_msg:=Невозможно найти файл ${2}}"
+    local err_msg="${3:-Невозможно найти файл ${2}}"
     if [ ! -f "${2}" ]; then
         # нет файла
         if [ "${1}" = "0" ]; then
-            msg "${err_msg}"
+            err "${err_msg}"
         else
             err "${err_msg}"
-            exit 1
+            # shellcheck disable=SC2086
+            exit ${1}
         fi
         return 1
     else
@@ -867,7 +1095,7 @@ _question() {
 check_ipv4_addr() {
     # debug "check_ipv4_addr arg1: ${1} ========================"
     if [ -n "${1}" ]; then
-        r=$(echo "${1}" | sed -rn "/(^|\s)$ai4(\s|$)/p")
+        r=$(echo "${1}" | sed -En "/(^|\s)$ai4(\s|$)/p")
         # if [ -n "$r" ]; then local res=1; else local res=0; fi
         if [ -n "$r" ]; then
             # валидный адрес
@@ -915,7 +1143,7 @@ check_ipv4_mask() {
 check_ipv6_addr() {
     debug "check_ipv6_addr arg1: ${1} =========================="
     if [ -n "${1}" ]; then
-        r=$(echo "${1}" | sed -rn "/(^|\s)(($oi6:){7,7}$oi6|($oi6:){1,7}:|($oi6:){1,6}:$oi6|($oi6:){1,5}(:$oi6){1,2}|($oi6:){1,4}(:$oi6){1,3}|($oi6:){1,3}(:$oi6){1,4}|($oi6:){1,2}(:$oi6){1,5}|$oi6:((:$oi6){1,6})|:((:$oi6){1,7}|:)|fe80:(:$oi6){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}$ai4|($oi6:){1,4}:$ai4)($|\s)/p")
+        r=$(echo "${1}" | sed -En "/(^|\s)(($oi6:){7,7}$oi6|($oi6:){1,7}:|($oi6:){1,6}:$oi6|($oi6:){1,5}(:$oi6){1,2}|($oi6:){1,4}(:$oi6){1,3}|($oi6:){1,3}(:$oi6){1,4}|($oi6:){1,2}(:$oi6){1,5}|$oi6:((:$oi6){1,6})|:((:$oi6){1,7}|:)|fe80:(:$oi6){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}$ai4|($oi6:){1,4}:$ai4)($|\s)/p")
         if [ -n "$r" ]; then
             # валидный адрес
             return 0
@@ -1178,8 +1406,8 @@ INST_SERVER_WG_IPV4=${INST_SERVER_WG_IPV4:=${DEF_SERVER_WG_IPV4}}/${INST_SERVER_
     # WIREGUARD SERVER IPv6/MASK
     # INST_SERVER_WG_IPV6 загружена из файла --config, и затем переопределена аргументом --ip6 (если он передан скрипту)
     # INST_SERVER_WG_IPV6_MASK загружена из файла --config, и затем переопределена аргументом --ip6 (если он передан скрипту)
-    local _ip6="${ARG_SERVER_WG_IPV6:-${DEF_SERVER_WG_IPV6}}"
-    local _ip6_m="${ARG_SERVER_WG_IPV6_MASK:-${DEF_SERVER_WG_IPV6_MASK}}"
+    local _ip6="$(get_item_str "$(get_value_hand_param 'SERVER_WG_IPV6' "${DEF_SERVER_WG_IPV6}")" 'SERVER_WG_IPV6')"
+    local _ip6_m="$(get_item_str "$(get_value_hand_param 'SERVER_WG_IPV6_MASK' "${DEF_SERVER_WG_IPV6_MASK}")" 'SERVER_WG_IPV6_MASK')"
     #if [ -n "${_ip6//[^[:space:]]+/x}" ]; then
     if [ -n "${_ip6}" ] && [ -n "${_ip6_m}" ]; then
         _ip6="${_ip6}/$_ip6_m";
@@ -1193,23 +1421,22 @@ INST_SERVER_WG_IPV6=${_ip6}"
     # то берется случайное число из диапазона 49152-65535
     RANDOM_PORT=$(shuf -i49152-65535 -n1)
     s_config="${s_config}
-INST_SERVER_PORT=${ARG_SERVER_PORT:-$RANDOM_PORT}"
-#TODO MARK 1
+INST_$(get_value_hand_param 'SERVER_PORT' "$RANDOM_PORT")"
+# INST_SERVER_PORT=${ARG_SERVER_PORT:-$RANDOM_PORT}"
     # PRIVATE and PUBLIC KEY SERVER
     # INST_SERVER_PRIV_KEY
     # 1) высший приоритет: определяется аргументом --option SERVER_PRIV_KEY=<value>
     # 2) за ним берется из конфига, если он не пуст, то берем его
     # 3) если оба пусты, то сгенерировать
     if [ -n "$ARG_SERVER_PRIV_KEY" ]; then
-        INST_SERVER_PRIV_KEY="$ARG_SERVER_PRIV_KEY"
+        # INST_SERVER_PRIV_KEY="$ARG_SERVER_PRIV_KEY"
+        INST_SERVER_PRIV_KEY="$(get_item_str "$(get_value_hand_param 'SERVER_PRIV_KEY')" 'SERVER_PRIV_KEY')"
     fi
     if [ -z "$INST_SERVER_PRIV_KEY" ]; then
         # shellcheck disable=SC2154
         if command -v "$name_service" > /dev/null 2>&1; then
             # WIREGUARD SERVER PRIVATE KEY
-            dry_run_ignore=1
-            local _priv_key="$(exec_cmd_with_result "$name_service" genkey)"
-            unset dry_run_ignore
+            local _priv_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
         else
             # WIREGUARD SERVER PRIVATE KEY
             local _priv_key=""
@@ -1223,9 +1450,7 @@ INST_SERVER_PRIV_KEY=${_priv_key}"
     # WIREGUARD SERVER PUBLIC KEY
     local _pub_key=''
     if [ -n "${_priv_key}" ]; then
-        dry_run_ignore=1
-        local _pub_key="$(exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
-        unset dry_run_ignore
+        local _pub_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
     fi
     s_config="${s_config}
 INST_SERVER_PUB_KEY=${_pub_key}"
@@ -1235,34 +1460,70 @@ INST_CLIENT_DNS=${dns_list:=${DEF_CLIENT_DNS}}"
     # Разрешенные адреса для клиента
     s_config="${s_config}
 INST_ALLOWED_IPS=${client_allowed_ips:=${DEF_ALLOWED_IPS}}"
+    # CLIENT_MTU: пишем в --config ТОЛЬКО если задан (-m или --option CLIENT_MTU или DEF_CLIENT_MTU)
+    if [ -n "${client_mtu}" ]; then
+        local _valid_mtu
+        if _valid_mtu="$(_validate_mtu "${client_mtu}")"; then
+            s_config="${s_config}
+INST_CLIENT_MTU=${_valid_mtu}"
+        fi
+    fi
+    # Параметры обфускации AWG (приоритет: 1) --option AWG_<NAME> -> 2) DEF_AWG_<NAME>)
+    if [ "${name_service}" = "awg" ]; then
+        local _awg_var _arg_val _def_val _final_val _esc_val
+        #for _awg_var in AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES; do
+        for _awg_var in $AWG_PARAMS; do
+            if [ "${_awg_var}" != "AWG_HEADER_KEY" ]; then
+                eval "_arg_val=\${ARG_${_awg_var}}"
+                eval "_def_val=\${DEF_${_awg_var}}"
+                if [ -n "${_arg_val+x}" ] && [ -n "${_arg_val}" ]; then
+                    _final_val="${_arg_val}"
+                else
+                    _final_val="${_def_val}"
+                fi
+                _esc_val="$(_escape_sq "${_final_val}")"
+                s_config="${s_config}
+INST_${_awg_var}='${_esc_val}'"
+            fi  
+        done
+
+        local _hdr_key="${ARG_AWG_HEADER_KEY}"
+        if [ -z "${_hdr_key}" ] && command -v awg >/dev/null 2>&1; then
+            _hdr_key="$(dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "awg" "genkey")"
+        fi
+        _esc_val="$(_escape_sq "${_hdr_key}")"
+        s_config="${s_config}
+INST_AWG_HEADER_KEY='${_esc_val}'"
+    fi
+
     s_config="$s_config
 "
+######
     printf "%s" "$s_config" > "${file_config}"
-    #
+    # Вывод конфигурационного файда в режиме debug
     [ "$is_debug" -ne "0" ] && {
         cat "${file_config}" | while read -r line; do
-            if printf "%s" "${line}"  | grep -q INST_SERVER_PRIV_KEY; then
-                local secret="$(printf "%s" "$line" | sed -E 's/^[^=]*=(.*)$/\1/g')"
-                debug "INST_SERVER_PRIV_KEY=$(if [ -n "$secret" ]; then printf "%s" "xxxxxxxxxxxxxx"; fi)"
-            elif printf "%s" "${line}" | grep -q INST_SERVER_PUB_KEY; then
-                local secret="$(printf "%s" "$line" | sed -E 's/^[^=]*=(.*)$/\1/g')"
-                debug "INST_SERVER_PUB_KEY=$(if [ -n "$secret" ]; then printf "%s" "xxxxxxxxxxxxxx"; fi)"
+            if printf "%s" "${line}"  | grep -E -q 'INST_SERVER_PRIV_KEY|INST_SERVER_PUB_KEY|INST_AWG_HEADER_KEY'; then
+                # вывод парметров с секретом
+                secret_after_equal=1 debug "$line"
             else
+                # вывод парметров без секрета
                 debug "$line"
             fi
         done
     }
-    # Подготовить файл с последними аргументами при установке WG
-    {
-        printf "# сохраненные аргументы для запуска\n"
-        printf "path_wg=%s\n" "${_a_path_wg}"
-        printf "file_params=%s\n" "${_a_file_params}"
-        printf "file_hand_params=%s\n" "${_a_file_hand_params}"
-        printf "path_out=%s\n" "${_a_path_out}"
-        printf "file_rules_firewall=%s\n" "${_a_file_rules_firewall}"
-        # shellcheck disable=SC2154
-        printf "name_service=%s\n" "${name_service}"
-    } >  "${file_args}"
+    # TODO Это скорее всего не надо
+    # # Подготовить файл с последними аргументами при установке WG
+    # {
+    #     printf "# сохраненные аргументы для запуска\n"
+    #     printf "path_wg=%s\n" "${_a_path_wg}"
+    #     printf "file_params=%s\n" "${_a_file_params}"
+    #     printf "file_hand_params=%s\n" "${_a_file_hand_params}"
+    #     printf "path_out=%s\n" "${_a_path_out}"
+    #     printf "file_rules_firewall=%s\n" "${_a_file_rules_firewall}"
+    #     # shellcheck disable=SC2154
+    #     printf "name_service=%s\n" "${name_service}"
+    # } >  "${file_args}"
     debug "wg_prepare_file_config END  =========================="
 }
 
@@ -1446,7 +1707,11 @@ wg_install() {
     # установка WIREGUARD
     # shellcheck disable=SC2235
     if [ "${OS}" = 'ubuntu' ] || ([ "${OS}" = 'debian' ] && [ "${VERSION_ID}" -gt "10" ]); then
-        install_packages wireguard iptables systemd-resolved qrencode ipcalc
+        if [ "${name_service}" = "awg" ]; then
+            install_packages amneziawg amneziawg-tools iptables systemd-resolved qrencode ipcalc
+        else
+            install_packages wireguard iptables systemd-resolved qrencode ipcalc
+        fi
     elif [ "${OS}" = 'alpine' ]; then
         # apk update > /dev/null 2>&1
         # exec_cmd apk update
@@ -1498,6 +1763,12 @@ wg_install() {
         INST_SERVER_PUB_KEY=$(echo "${INST_SERVER_PRIV_KEY}" | "$name_service" pubkey 2>/dev/null)
     fi
 
+    # Приоритет MTU при установке: 1) -m -> 2) --option CLIENT_MTU -> 3) INST_CLIENT_MTU из --config -> 4) DEF_CLIENT_MTU (unset)
+    local _raw_inst_mtu="${client_mtu:-${INST_CLIENT_MTU}}"
+    local _valid_inst_mtu=""
+    if [ -n "${_raw_inst_mtu}" ]; then
+        _valid_inst_mtu="$(_validate_mtu "${_raw_inst_mtu}")" || _valid_inst_mtu=""
+    fi
     # Сохранить параметры WireGuard
     {
         printf "SERVER_PUB_NIC=%s\n" "${INST_SERVER_PUB_NIC}"
@@ -1512,23 +1783,37 @@ wg_install() {
         printf "SERVER_PUB_KEY=%s\n"  "${INST_SERVER_PUB_KEY}"
         printf "CLIENT_DNS=%s\n" "${INST_CLIENT_DNS}"
         printf "ALLOWED_IPS=%s\n" "${INST_ALLOWED_IPS}"
+        if [ -n "${_valid_inst_mtu}" ]; then
+            printf "CLIENT_MTU=%s\n" "${_valid_inst_mtu}"
+        fi
+        if [ "${name_service}" = "awg" ]; then
+            local _awg_var _val _esc_val
+            #for _awg_var in AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES; do
+            for _awg_var in $AWG_PARAMS; do
+                eval "_val=\${ARG_${_awg_var}:-\${INST_${_awg_var}:-\${DEF_${_awg_var}}}}"
+                if [ "${_awg_var}" = "AWG_HEADER_KEY" ] && [ -z "${_val}" ] && command -v awg >/dev/null 2>&1; then
+                    _val="$(awg genkey)"
+                fi
+                _esc_val="$(_escape_sq "${_val}")"
+                printf "%s='%s'\n" "${_awg_var}" "${_esc_val}"
+            done
+        fi
     } > "${file_params}"
     # shellcheck source=/dev/null
     . "${file_params}"
     # shellcheck disable=SC2153
-    debug "SERVER_PUB_NIC: ${SERVER_PUB_NIC}"
-    debug "SERVER_PUB_IP: ${SERVER_PUB_IP}"
-    debug "SERVER_WG_NIC: ${SERVER_WG_NIC}"
-    debug "SERVER_WG_IPV4: ${SERVER_WG_IPV4}"
-    debug "SERVER_WG_IPV4_MASK: ${SERVER_WG_IPV4_MASK}"
-    debug "SERVER_WG_IPV6: ${SERVER_WG_IPV6}"
-    debug "SERVER_WG_IPV6_MASK: ${SERVER_WG_IPV6_MASK}"
-    debug "SERVER_PORT: ${SERVER_PORT}"
-    debug "SERVER_PRIV_KEY: INST_SERVER_PRIV_KEY"
-    debug "SERVER_PUB_KEY: ${SERVER_PUB_KEY}"
-    debug "CLIENT_DNS: ${CLIENT_DNS}"
-    debug "ALLOWED_IPS: ${ALLOWED_IPS}"
-
+    # Вывод установочного файда в режиме debug
+    [ "$is_debug" -ne "0" ] && {
+        cat "${file_params}" | while read -r line; do
+            if printf "%s" "${line}"  | grep -E -q 'SERVER_PRIV_KEY|SERVER_PUB_KEY|AWG_HEADER_KEY'; then
+                # вывод парметров с секретом
+                secret_after_equal=1 debug "$line"
+            else
+                # вывод парметров без секрета
+                debug "$line"
+            fi
+        done
+    }
     # Настройка sysctl Включить форвардинг на сервере
     local c1="$(exec_cmd_with_result echo "net.ipv4.ip_forward = 1")"
     local c2="$(exec_cmd_with_result echo "net.ipv6.conf.all.forwarding = 1")"
@@ -1557,21 +1842,54 @@ wg_install() {
         printf "Address = ${_addr_wg_serv}\n"
         printf "ListenPort = ${SERVER_PORT}\n"
         printf "PrivateKey = ${SERVER_PRIV_KEY}\n"
+        if [ -n "${CLIENT_MTU}" ]; then
+            printf "MTU = %s\n" "${CLIENT_MTU}"
+        fi
+        if [ "${name_service}" = "awg" ]; then
+            [ -n "${AWG_JC}" ] && printf "Jc = %s\n" "${AWG_JC}"
+            [ -n "${AWG_JMIN}" ] && printf "Jmin = %s\n" "${AWG_JMIN}"
+            [ -n "${AWG_JMAX}" ] && printf "Jmax = %s\n" "${AWG_JMAX}"
+            [ -n "${AWG_S1}" ] && printf "S1 = %s\n" "${AWG_S1}"
+            [ -n "${AWG_S2}" ] && printf "S2 = %s\n" "${AWG_S2}"
+            [ -n "${AWG_S3}" ] && printf "S3 = %s\n" "${AWG_S3}"
+            [ -n "${AWG_S4}" ] && printf "S4 = %s\n" "${AWG_S4}"
+            [ -n "${AWG_H1}" ] && printf "H1 = %s\n" "${AWG_H1}"
+            [ -n "${AWG_H2}" ] && printf "H2 = %s\n" "${AWG_H2}"
+            [ -n "${AWG_H3}" ] && printf "H3 = %s\n" "${AWG_H3}"
+            [ -n "${AWG_H4}" ] && printf "H4 = %s\n" "${AWG_H4}"
+            [ -n "${AWG_I1}" ] && printf "I1 = %s\n" "${AWG_I1}"
+            [ -n "${AWG_I2}" ] && printf "I2 = %s\n" "${AWG_I2}"
+            [ -n "${AWG_I3}" ] && printf "I3 = %s\n" "${AWG_I3}"
+            [ -n "${AWG_I4}" ] && printf "I4 = %s\n" "${AWG_I4}"
+            [ -n "${AWG_I5}" ] && printf "I5 = %s\n" "${AWG_I5}"
+            [ -n "${AWG_HEADER_KEY}" ] && printf "HeaderProtectionKey = %s\n" "${AWG_HEADER_KEY}"
+            [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RANDOM_TRAILERS}"
+            [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
+        fi
     } >> "${FILE_CONF_WG}"
     # права на файл конфигурации
     chmod 0700 "${path_wg}" > /dev/null 2>&1
     chmod 0600 "${FILE_CONF_WG}" > /dev/null 2>&1
- 
+    local _sys_srv
+    _sys_srv="$(get_name_sys_service)"
     if [ "${OS}" = "alpine" ]; then
-        exec_cmd sysctl -p /etc/sysctl.d/wg.conf
-        exec_cmd rc-update add sysctl
-        exec_cmd ln -s /etc/init.d/wg-quick "/etc/init.d/wg-quick.${SERVER_WG_NIC}"
-        exec_cmd rc-service "wg-quick.${SERVER_WG_NIC}" start
-        exec_cmd rc-update add "wg-quick.${SERVER_WG_NIC}"
+        #exec_cmd sysctl -p /etc/sysctl.d/wg.conf
+        pipe_verbose=1 exec_pipe 'sysctl -p /etc/sysctl.d/wg.conf'
+        # exec_cmd rc-update add sysctl
+        pipe_verbose=1 exec_pipe 'rc-update add sysctl'
+        # exec_cmd ln -s /etc/init.d/wg-quick "/etc/init.d/wg-quick.${SERVER_WG_NIC}"
+        pipe_verbose=1 exec_pipe 'ln -s $1 $2' "/etc/init.d/wg-quick" "/etc/init.d/${_sys_srv}"
+        # exec_cmd rc-service "wg-quick.${SERVER_WG_NIC}" start
+        pipe_verbose=1 exec_pipe 'rc-service $1 start' "${_sys_srv}"
+        # exec_cmd rc-update add "wg-quick.${SERVER_WG_NIC}"
+        pipe_verbose=1 exec_pipe 'rc-update add $1' "${_sys_srv}"
     else
-        exec_cmd sysctl --system
-        exec_cmd systemctl enable "wg-quick@${SERVER_WG_NIC}"
-        exec_cmd systemctl start "wg-quick@${SERVER_WG_NIC}"
+        # exec_cmd sysctl --system
+        # exec_cmd systemctl enable "wg-quick@${SERVER_WG_NIC}"
+        # exec_cmd systemctl start "wg-quick@${SERVER_WG_NIC}"
+        pipe_verbose=1 exec_pipe 'sysctl --system'
+        pipe_verbose=1 exec_pipe 'systemctl enable $1' "${_sys_srv}"
+        exec_cmd systemctl start "${_sys_srv}"
     fi
     # файл hand_params, дополнительные параметры
     {
@@ -1697,10 +2015,12 @@ wg_install() {
         printf "%s\n" "$(get_value_hand_param "NFT_MAP_ALLOWED_SERVICE_SRC" "")"
     } >> "${file_hand_params}"
     # работа с настройками для iptables
-    if which iptables > /dev/null 2>&1; then
+    #if which iptables > /dev/null 2>&1; then
+    if command -v iptables >/dev/null 2>&1; then
         # shellcheck disable=SC2154
         inst_iptables "${file_rules_firewall}"
-    elif which nft > /dev/null 2>&1; then
+    #elif which nft > /dev/null 2>&1; then
+    elif command -v nft >/dev/null 2>&1; then
         inst_nftables
     else
         err "Нет поддерживаемого файервола (iptables или nftables)."
@@ -1975,22 +2295,16 @@ client_action() {
                 local str_keepalive="PersistentKeepalive = ${keepalive}"
             fi
         fi
+        # Приоритет MTU для клиента: 1) -m -> 2) --option CLIENT_MTU -> 3) CLIENT_MTU из --params -> 4) DEF_CLIENT_MTU (unset)
+        local _raw_clnt_mtu="${client_mtu:-${CLIENT_MTU}}"
         local str_mtu=""
-        if [ -n "${client_mtu}" ]; then
-            local _min_mtu=576
-            if [ -n "${use_ipv6}" ] && [ "${use_ipv6}" != "0" ]; then
-                _min_mtu=1280
-            fi
-            local _max_mtu=9000
-
-            if _validate_int "${client_mtu}" && [ "${client_mtu}" -ge "${_min_mtu}" ] 2>/dev/null && [ "${client_mtu}" -le "${_max_mtu}" ] 2>/dev/null; then
-                str_mtu="MTU = ${client_mtu}"
-            else
-                msg "Некорректное значение MTU: '${client_mtu}' (допустимый диапазон: ${_min_mtu}-${_max_mtu}). Строка MTU не будет добавлена."
+        if [ -n "${_raw_clnt_mtu}" ]; then
+            local _valid_clnt_mtu
+            if _valid_clnt_mtu="$(_validate_mtu "${_raw_clnt_mtu}")"; then
+                str_mtu="MTU = ${_valid_clnt_mtu}"
             fi
         fi
         debug "str_mtu: ${str_mtu}"
-
         #
         debug "str_keepalive: $str_keepalive"
         {
@@ -2000,6 +2314,27 @@ client_action() {
             printf "DNS = %s\n" "${dns_list}"
             if [ -n "${str_mtu}" ]; then
                 printf "%s\n" "${str_mtu}"
+            fi
+            if [ "${name_service}" = "awg" ]; then
+                [ -n "${AWG_JC}" ] && printf "Jc = %s\n" "${AWG_JC}"
+                [ -n "${AWG_JMIN}" ] && printf "Jmin = %s\n" "${AWG_JMIN}"
+                [ -n "${AWG_JMAX}" ] && printf "Jmax = %s\n" "${AWG_JMAX}"
+                [ -n "${AWG_S1}" ] && printf "S1 = %s\n" "${AWG_S1}"
+                [ -n "${AWG_S2}" ] && printf "S2 = %s\n" "${AWG_S2}"
+                [ -n "${AWG_S3}" ] && printf "S3 = %s\n" "${AWG_S3}"
+                [ -n "${AWG_S4}" ] && printf "S4 = %s\n" "${AWG_S4}"
+                [ -n "${AWG_H1}" ] && printf "H1 = %s\n" "${AWG_H1}"
+                [ -n "${AWG_H2}" ] && printf "H2 = %s\n" "${AWG_H2}"
+                [ -n "${AWG_H3}" ] && printf "H3 = %s\n" "${AWG_H3}"
+                [ -n "${AWG_H4}" ] && printf "H4 = %s\n" "${AWG_H4}"
+                [ -n "${AWG_I1}" ] && printf "I1 = %s\n" "${AWG_I1}"
+                [ -n "${AWG_I2}" ] && printf "I2 = %s\n" "${AWG_I2}"
+                [ -n "${AWG_I3}" ] && printf "I3 = %s\n" "${AWG_I3}"
+                [ -n "${AWG_I4}" ] && printf "I4 = %s\n" "${AWG_I4}"
+                [ -n "${AWG_I5}" ] && printf "I5 = %s\n" "${AWG_I5}"
+                [ -n "${AWG_HEADER_KEY}" ] && printf "HeaderProtectionKey = %s\n" "${AWG_HEADER_KEY}"
+                [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RANDOM_TRAILERS}"
+                [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
             fi
             printf "\n"
             printf "[Peer]\n"
@@ -2099,7 +2434,7 @@ main() {
         shift
     fi
     # Проверить на допустимость команды, она должна быть одной из списка ARR_CMD
-    local l_cmd="$(echo " ${ARR_CMD} " | sed -rn "s/.*( $cmd ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    local l_cmd="$(echo " ${ARR_CMD} " | sed -En "s/.*( $cmd ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     if [ -z "${l_cmd}" ]; then
         err "Неверная команда: ${cmd}"
         show_help
@@ -2163,7 +2498,7 @@ main() {
                 ipv6="$2"
                 shift
             ;;
-            -e | --allowed_ips)
+            -e | --allowed_ips | --allowed-ips)
                 # <address/mask>
                 client_allowed_ips="$2"
                 shift
@@ -2200,7 +2535,7 @@ main() {
                 shift
             ;;
             -s | --service)
-                local _a_name_service="$2"
+                local _a_name_service="$(_trim "$2")"
                 shift
             ;;
             -t | --option)
@@ -2244,13 +2579,22 @@ main() {
     cmd=${cmd:-install}
     # is_file_args пустая, если не задавали аргумент -f (--file-args)
     # Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
-    local _a_name_service="${_a_name_service:-wg}"
-    local _a_path_wg="$(_add_current_dot "${_a_path_wg:-/etc/wireguard}")"
-    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_params:-"$VARS_PARAMS"}")")"
+
+    # name_service
+    local _a_name_service="${_a_name_service:-${name_service:-wg}}"
+    # path_wg
+    local _def_path_wg="/etc/wireguard"
+    [ "${_a_name_service}" = "awg" ] && _def_path_wg="/etc/amnezia/amneziawg"
+    local _a_path_wg="$(_add_current_dot "${_a_path_wg:-${path_wg:-${_def_path_wg}}}")"
+    # file_params
+    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_params:-${file_params:-$VARS_PARAMS}}")")"
     local _a_file_params="$(realpath -m "${temp_path}")"
-    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_hand_params:-${def_file_hand_params}}")")"
+    # file_hand_params
+    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_hand_params:-${file_hand_params:-${def_file_hand_params}}}")")"
     local _a_file_hand_params="$(realpath -m "${temp_path}")"
-    local temp_path="$(_join_path "${_a_path_wg}" ".clients")"
+    # path_out
+    # local temp_path="$(_join_path "${_a_path_wg}" ".clients")"
+    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_path_out:-${path_out:-${def_path_out}}}")")"
     local _a_path_out="$(realpath -m "$(_add_current_dot "${_a_path_out:-${temp_path}}")")"
     local _a_file_rules_firewall="$(_add_current_dot "${_a_file_rules_firewall:-./iptables/default-iptables.rules}")"
     set_var keepalive "0" "${keepalive}"
@@ -2270,9 +2614,9 @@ main() {
         dry_run=0
     fi
     list_all="${list_all:=0}"
-    if [ -n "${is_update_file_args}" ] && [ "${is_update_file_args}" != "0" ]; then
-        # file_args="$(_add_current_dot "${file_args:=${def_file_args}}")"
-        # записать в файл аргументы текущего запуска
+    # Записать аргументы текущего запуска в файл, если его нет, т.е. запустили в 1-й раз,
+    # или указан флаг -u (--update-args)
+    if [ -n "${is_update_file_args}" ] && [ "${is_update_file_args}" != "0" ] || [ ! -f "$file_args" ]; then
         {
             printf "# сохраненные аргументы для запуска\n"
             printf "path_wg=%s\n" "${path_wg}"
@@ -2286,13 +2630,17 @@ main() {
     # аргументы, которые не сохраняются, не имеют значений по-умолчанию и не настраиваются предварительно
     if [ "${cmd}" = "client" ]; then
         # проверить на валидность action для cmd client
-        local l_act="$(echo " ${ACTION_CLIENT} " | sed -rn "s/.*( $action ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        local l_act="$(echo " ${ACTION_CLIENT} " | sed -En "s/.*( $action ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
         if [ -z "${l_act}" ]; then
             err "Неверный аргумент --action ( or -a ) ${action}"
             show_help
             exit 1
         fi
     fi
+    # client_mtu (CLIENT_MTU, INST_CLIENT_MTU, ARG_CLIENT_MTU)
+    # приоритет в порядке убывания: 1) аргумент --mtu; 2) аргумент CLIENT_MTU
+    local m_arg="$(get_item_str "$(get_value_hand_param 'CLIENT_MTU' "${DEF_CLIENT_MTU}")" 'CLIENT_MTU')"
+    client_mtu="${client_mtu:-$m_arg}"
 
     debug "cmd_________________: ${cmd}"
     debug "is_update_file_args_: ${is_update_file_args}"
@@ -2421,7 +2769,7 @@ main() {
                 SERVER_WG_IPV6_MASK="$(get_item_str "${_ip_}" "mask")"
             fi
             # Нормализировать action
-            local _act="$(echo " ${ACTION_CLIENT} " | sed -rn "s/.*( $action ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            local _act="$(echo " ${ACTION_CLIENT} " | sed -En "s/.*( $action ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
             case "${_act}" in
                 a | add | new)
                     action='add'
