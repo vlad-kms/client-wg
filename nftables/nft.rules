@@ -468,12 +468,12 @@ add rule $family $std_table_filter $name_chain_awg_input \
 add rule $family $std_table_filter $name_chain_awg_input \
     iifname "$SERVER_PUB_NIC" \
     ct mark & ${mark_trust_wan} != ${mark_trust_wan} \
-    ${awg_counter} jump scan_port \
+    ${awg_counter} jump $name_chain_scan_port \
     comment "Антисканер портов, брутфорса SSH и т.д."
 add rule $family $std_table_filter $name_chain_awg_input \
     iifname "$SERVER_WG_NIC"  \
     ct mark & ${mark_trust_vpn} != ${mark_trust_vpn} \
-    ${awg_counter} jump scan_port \
+    ${awg_counter} jump $name_chain_scan_port \
     comment "Антисканер портов, брутфорса SSH и т.д."
 add rule $family $std_table_filter $name_chain_awg_input iifname "$SERVER_PUB_NIC" \
     ct state new tcp dport ${SSH_PORT} \
