@@ -110,8 +110,8 @@ ai4='((1?[0-9][0-9]?|2[0-4][0-9]|25[0-5])\.){3}(1?[0-9][0-9]?|2[0-4][0-9]|25[0-5
 #   $pipe_str_hidden - переопределяет строку замены HIDDEN_STR
 msg() {
     [ $# -eq 0 ] && return
-    local color_b=${msg_color:-$ORANGE}
-    local color_e=${NC}
+    local color_b="${msg_color:-$ORANGE}"
+    local color_e="${NC}"
     local line
     local name=""
     local value=""
