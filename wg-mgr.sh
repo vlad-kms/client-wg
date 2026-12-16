@@ -2019,6 +2019,11 @@ wg_install() {
         printf "%s\n" "$(get_value_hand_param "NFT_FILENAME_CUSTOM_RULES" "custom_rules.sh")"
         printf "%s\n" "  # NFT_MAP_ALLOWED_SERVICE_SRC=\"192.168.15.79 . tcp . 443 : accept, 192.168.15.79 . tcp . 80 : accept\""
         printf "%s\n" "$(get_value_hand_param "NFT_MAP_ALLOWED_SERVICE_SRC" "")"
+        printf "%s\n" "##### ФЛАГИ #####"
+        printf "%s\n" "  # флаг удаления IP из бана, если он связался с сервисом WG (AWG)"
+        printf "%s\n" "  #    =0 - не удаляет"
+        printf "%s\n" "  #   <>0 - удаляет"
+        printf "%s\n" "$(get_value_hand_param "REMOVE_BAN_AFTER_RESPONSE" 0)"
     } >> "${file_hand_params}"
     # работа с настройками для iptables
     #if which iptables > /dev/null 2>&1; then
@@ -2225,7 +2230,7 @@ client_action() {
         # Найти в файле конфигурации сервера ListenPort и использовать значение как порт для подключения
         # Иначе взять ${SERVER_PORT}
         local _port="$(grep -E '^\s*ListenPort' "${_file_wg}" | sed -En 's/^\s*ListenPort\s*=\s*([0-9]*).*$/\1/p')"
-        debug "_port: ${_port}" # TODO MARK must DELETE line
+        # debug "_port: ${_port}"
         if [ -z "${_port}" ]; then
             local _port="${SERVER_PORT}"
         fi

@@ -15,10 +15,12 @@ name_chain_awg_forward=awg_forward
 name_chain_scan_port=scan_port
 name_chain_logdrop=logdrop
 name_chain_logrej=logrej
+name_chain_output=output
 name_set_awg_nat_net=awg_nat_net
 name_set_nat_inet_drop=nat_inet_drop
 name_set_awg_vpn=awg_vpn
 name_set_awg_vpn_only=awg_vpn_only
+name_set_ssh_meter=ssh_meter
 
 name_set_awg_portscan=awg_portscan
 name_set_awg_ssh_ban=awg_ssh_ban
@@ -414,7 +416,7 @@ add rule $family $std_table_filter $name_chain_scan_port \
 add rule $family $std_table_filter $name_chain_scan_port \
     tcp dport $SSH_PORT ct state new \
     $awg_counter \
-    meter ssh_meter { ip saddr timeout 30s limit rate over ${max_parallel_conn_ssh}/minute } \
+    meter ${name_set_ssh_meter} { ip saddr timeout 30s limit rate over ${max_parallel_conn_ssh}/minute } \
     $awg_counter \
     add @$name_set_awg_ssh_ban { ip saddr timeout 4h } \
     drop
@@ -428,11 +430,10 @@ add chain $family $std_table_filter $name_chain_awg_input
 #add rule  $family $std_table_filter $name_chain_awg_input tcp dport 22 meta nftrace set 1
 add rule $family $std_table_filter $name_chain_awg_input $predefined_rule_0 comment "Разрешить все на интерфейсе lo"
 add rule $family $std_table_filter $name_chain_awg_input $predefined_rule_1 comment "Разрешить stateless"
-
-# OLD version ---add rule $family $std_table_filter $name_chain_awg_input iifname "$SERVER_PUB_NIC" udp dport $SERVER_PORT ${awg_counter} accept comment "Разрешить AmneziaWG"
-add rule $family $std_table_filter $name_chain_awg_input iifname "$SERVER_PUB_NIC" $WG_PROTO dport $SERVER_PORT \
-    delete @${name_set_awg_portscan} { ip saddr } \
-    ${awg_counter} accept comment "Разрешить AmneziaWG и снять бан portscan"
+add rule $family $std_table_filter $name_chain_awg_input iifname "$SERVER_PUB_NIC" udp dport $SERVER_PORT ${awg_counter} accept comment "Разрешить AmneziaWG"
+# add rule $family $std_table_filter $name_chain_awg_input iifname "$SERVER_PUB_NIC" $WG_PROTO dport $SERVER_PORT \
+#     delete @${name_set_awg_portscan} { ip saddr } \
+#     ${awg_counter} accept comment "Разрешить AmneziaWG и снять бан portscan"
 add rule $family $std_table_filter $name_chain_awg_input ip saddr @${name_set_awg_portscan} ${awg_counter} reject with icmp port-unreachable
 add rule $family $std_table_filter $name_chain_awg_input ip saddr @${name_set_awg_ssh_ban} ${awg_counter} reject with icmp port-unreachable
  #add rule $family $std_table_filter $name_chain_awg_input $predefined_rule_1 comment "Разрешить stateless"
@@ -467,7 +468,7 @@ add rule $family $std_table_filter $name_chain_awg_input \
     iifname "$SERVER_WG_NIC" \
     udp dport 53 ct state new \
     ${awg_counter} accept \
-    comment "Разрешить DNS tcp"
+    comment "Разрешить DNS udp"
   # Antiscaner ports
 add rule $family $std_table_filter $name_chain_awg_input \
     iifname "$SERVER_PUB_NIC" \
@@ -561,6 +562,15 @@ chain $family $std_table_filter input { policy drop; }
 insert rule $family $std_table_filter forward ${awg_counter} jump $name_chain_awg_forward
 chain $family $std_table_filter forward { policy drop; }
 
+  # --- inet filter output
+    # --- Удалить из списка багов ip на который был успешный ответ от сервиса VPN"
+  if [ -n "${FALG_REMOVE_BAN_AFTER_RESPONSE}" ] && ["${FALG_REMOVE_BAN_AFTER_RESPONSE}" != "0" ]; then
+    _prefix_comm=''
+  else
+    _prefix_comm='#'
+  fi
+  ${_prefix_comm}add rule $family $std_table_filter $name_chain_output oifname "$SERVER_PUB_NIC" $WG_PROTO sport $SERVER_PORT delete @${name_set_awg_portscan} { ip daddr } ${awg_counter} accept comment \"Удалить из списка багов ip на который был успешный ответ от сервиса VPN\""
+
   # --- TABLE $family_ip $std_table_nat %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 $(if ! nft list chain ip $std_table_nat postrouting | grep -E "oifname \"$SERVER_PUB_NIC\"\s*(${awg_counter}.*)?\s*masquerade" 2>&1 > /dev/null; then
   echo "# Включаем masquerade";
@@ -648,29 +658,29 @@ destroy_awg_table() {
     nft delete chain $family $std_table_filter $name_chain_logrej
   fi
   # set $name_set_awg_nat_net
-  if nft -a list table $family $std_table_filter | grep -e "set.*$name_set_awg_nat_net" 2>&1 >/dev/null; then
-    #nft flush set $family $std_table_filter $name_set_awg_nat_net
-    nft delete set $family $std_table_filter $name_set_awg_nat_net
+  if nft -a list table $family $awg_table_mangle | grep -e "set.*$name_set_awg_nat_net" 2>&1 >/dev/null; then
+    #nft flush set $family $awg_table_mangle $name_set_awg_nat_net
+    nft delete set $family $awg_table_mangle $name_set_awg_nat_net
   fi
   # set $name_set_nat_inet_drop
-  if nft -a list table $family $std_table_filter | grep -e "set.*$name_set_nat_inet_drop" 2>&1 >/dev/null; then
-    #nft flush set $family $std_table_filter $name_set_nat_inet_drop
-    nft delete set $family $std_table_filter $name_set_nat_inet_drop
+  if nft -a list table $family $awg_table_mangle | grep -e "set.*$name_set_nat_inet_drop" 2>&1 >/dev/null; then
+    #nft flush set $family $awg_table_mangle $name_set_nat_inet_drop
+    nft delete set $family $awg_table_mangle $name_set_nat_inet_drop
   fi
   # set $name_set_awg_vpn_only
-  if nft -a list table $family $std_table_filter | grep -e "set.*$name_set_awg_vpn_only" 2>&1 >/dev/null; then
-    #nft flush set $family $std_table_filter $name_set_awg_vpn_only
-    nft delete set $family $std_table_filter $name_set_awg_vpn_only
+  if nft -a list table $family $awg_table_mangle | grep -e "set.*$name_set_awg_vpn_only" 2>&1 >/dev/null; then
+    #nft flush set $family $awg_table_mangle $name_set_awg_vpn_only
+    nft delete set $family $awg_table_mangle $name_set_awg_vpn_only
   fi
   # set $name_set_awg_trust_wan
-  if nft -a list table $family $std_table_filter | grep -e "set.*$name_set_awg_trust_wan" 2>&1 >/dev/null; then
-    #nft flush set $family $std_table_filter $name_set_awg_trust_wan
-    nft delete set $family $std_table_filter $name_set_awg_trust_wan
+  if nft -a list table $family $awg_table_mangle | grep -e "set.*$name_set_awg_trust_wan" 2>&1 >/dev/null; then
+    #nft flush set $family $awg_table_mangle $name_set_awg_trust_wan
+    nft delete set $family $awg_table_mangle $name_set_awg_trust_wan
   fi
   # set $name_set_awg_trust_vpn
-  if nft -a list table $family $std_table_filter | grep -e "set.*$name_set_awg_trust_vpn" 2>&1 >/dev/null; then
-    #nft flush set $family $std_table_filter $name_set_awg_trust_vpn
-    nft delete set $family $std_table_filter $name_set_awg_trust_vpn
+  if nft -a list table $family $awg_table_mangle | grep -e "set.*$name_set_awg_trust_vpn" 2>&1 >/dev/null; then
+    #nft flush set $family $awg_table_mangle $name_set_awg_trust_vpn
+    nft delete set $family $awg_table_mangle $name_set_awg_trust_vpn
   fi
   # set $name_set_awg_portscan
   if nft -a list table $family $std_table_filter | grep -e "set.*$name_set_awg_portscan" 2>&1 >/dev/null; then
@@ -739,13 +749,15 @@ destroy_awg_table() {
     nft delete map $family $std_table_filter $name_map_allowed_service_src
   fi
   # ssh_meter
-  if nft -a list table $family $std_table_filter | grep -e "set.*$ssh_meter" 2>&1 >/dev/null; then
-    nft delete set $family $std_table_filter ssh_meter
+  if nft -a list table $family $std_table_filter | grep -e "set.*${name_set_ssh_meter}" 2>&1 >/dev/null; then
+    nft delete set $family $std_table_filter ${name_set_ssh_meter}
   fi
+  #
+  # удалить правила из inet filter output 
 
   # установить для цепочек filter.input, filter.output, filter.forward policy accept
   nft chain $family $std_table_filter input   { policy accept\; }
-  nft chain $family $std_table_filter output  { policy accept\; }
+  nft chain $family $std_table_filter $name_chain_output  { policy accept\; }
   nft chain $family $std_table_filter forward { policy accept\; }
 }
 
@@ -800,7 +812,7 @@ elif [ "$action" = "add" ]; then
     nft add table "$family" "$std_table_filter"
     nft add chain "$family" "$std_table_filter" input   { type filter hook input   priority filter\; policy accept\; }
     nft add chain "$family" "$std_table_filter" forward { type filter hook forward priority filter\; policy accept\; }
-    nft add chain "$family" "$std_table_filter" output  { type filter hook output  priority filter\; policy accept\; }
+    nft add chain "$family" "$std_table_filter" $name_chain_output  { type filter hook output  priority filter\; policy accept\; }
   fi
   if ! get_handle_elem "$family_ip $std_table_nat" "table $family_ip $std_table_nat" > /dev/null; then
     nft add table "$family_ip" "$std_table_nat"
