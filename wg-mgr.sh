@@ -1407,16 +1407,13 @@ wg_prepare_file_config() {
     if [ -z "${INST_SERVER_PUB_IP}" ]; then
         INST_SERVER_PUB_IP=$(ip -6 addr show "$INST_SERVER_PUB_NIC" | sed -nE 's|^.*\sinet6\s([^/]*)/.*\sscope global.*$|\1|p')
     fi
-    s_config="${s_config}
-INST_SERVER_PUB_IP=${INST_SERVER_PUB_IP}"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PUB_IP=${INST_SERVER_PUB_IP}")"
     # WIREGUARD interface NIC. INST_SERVER_WG_NIC загружена из файла --config, и затем переопределана аргументом --wg-nic (если он передан скрипту)
-    s_config="${s_config}
-INST_SERVER_WG_NIC=${INST_SERVER_WG_NIC:=${DEF_SERVER_WG_NIC}}"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_NIC=${INST_SERVER_WG_NIC:=${DEF_SERVER_WG_NIC}}")"
     # WIREGUARD SERVER IPv4/MASK.
     # INST_SERVER_WG_IPV4 загружена из файла --config, и затем переопределана аргументом --ip4 (если он передан скрипту)
     # INST_SERVER_WG_IPV4_MASK загружена из файла --config, и затем переопределана аргументом --ip4 (если он передан скрипту)
-    s_config="${s_config}
-INST_SERVER_WG_IPV4=${INST_SERVER_WG_IPV4:=${DEF_SERVER_WG_IPV4}}/${INST_SERVER_WG_IPV4_MASK:=${DEF_SERVER_WG_IPV4_MASK}}"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_IPV4=${INST_SERVER_WG_IPV4:=${DEF_SERVER_WG_IPV4}}/${INST_SERVER_WG_IPV4_MASK:=${DEF_SERVER_WG_IPV4_MASK}}")"
     # WIREGUARD SERVER IPv6/MASK
     # INST_SERVER_WG_IPV6 загружена из файла --config, и затем переопределена аргументом --ip6 (если он передан скрипту)
     # INST_SERVER_WG_IPV6_MASK загружена из файла --config, и затем переопределена аргументом --ip6 (если он передан скрипту)
@@ -1428,15 +1425,13 @@ INST_SERVER_WG_IPV4=${INST_SERVER_WG_IPV4:=${DEF_SERVER_WG_IPV4}}/${INST_SERVER_
     else
         _ip6=""
     fi
-    s_config="${s_config}
-INST_SERVER_WG_IPV6=${_ip6}"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_IPV6=${_ip6}")"
     # SERVER_PORT
     # INST_SERVER_PORT может быть определан аргументом --option SERVER_PORT=<value>, если не передали этот аргумент,
     # то берется случайное число из диапазона 49152-65535
     RANDOM_PORT=$(shuf -i49152-65535 -n1)
-    s_config="${s_config}
-INST_$(get_value_hand_param 'SERVER_PORT' "$RANDOM_PORT")"
-# INST_SERVER_PORT=${ARG_SERVER_PORT:-$RANDOM_PORT}"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_$(get_value_hand_param 'SERVER_PORT' "$RANDOM_PORT")")"
+    # INST_SERVER_PORT=${ARG_SERVER_PORT:-$RANDOM_PORT}"
     # PRIVATE and PUBLIC KEY SERVER
     # INST_SERVER_PRIV_KEY
     # 1) высший приоритет: определяется аргументом --option SERVER_PRIV_KEY=<value>
@@ -1460,29 +1455,26 @@ INST_$(get_value_hand_param 'SERVER_PORT' "$RANDOM_PORT")"
         # WIREGUARD SERVER PRIVATE KEY
         local _priv_key="$INST_SERVER_PRIV_KEY"
     fi
-    s_config="${s_config}
-INST_SERVER_PRIV_KEY=${_priv_key}"
+    _esc_val="$(_escape_sq "${_priv_key}")"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PRIV_KEY='${_esc_val}'")"
     # WIREGUARD SERVER PUBLIC KEY
     local _pub_key=''
     if [ -n "${_priv_key}" ]; then
         local _pub_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
     fi
-    s_config="${s_config}
-INST_SERVER_PUB_KEY=${_pub_key}"
+    _esc_val="$(_escape_sq "${_pub_key}")"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PUB_KEY='${_esc_val}'")"
     # FIRST DNS FOR CLIENT 
-    s_config="${s_config}
-INST_CLIENT_DNS=${dns_list:=${DEF_CLIENT_DNS}}"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_CLIENT_DNS=${dns_list:=${DEF_CLIENT_DNS}}")"
     # Разрешенные адреса для клиента
-    s_config="${s_config}
-INST_ALLOWED_IPS=${client_allowed_ips:=${DEF_ALLOWED_IPS}}"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_ALLOWED_IPS=${client_allowed_ips:=${DEF_ALLOWED_IPS}}")"
     # CLIENT_MTU: пишем в --config ТОЛЬКО если задан (-m или --option CLIENT_MTU или DEF_CLIENT_MTU)
     # $client_mtu_arg вычисляется и валидируется в main()
     if [ -n "${client_mtu_arg}" ]; then
         # хотя $client_mtu_arg вычислен и провалидирован, лишняя валидация не помешает.
         local _valid_mtu
         if _valid_mtu="$(_validate_mtu "${client_mtu_arg}")"; then
-            s_config="${s_config}
-INST_CLIENT_MTU=${_valid_mtu}"
+            s_config="$(printf "%s\n%s" "${s_config}" "INST_CLIENT_MTU=${_valid_mtu}")"
         fi
     fi
     # Параметры обфускации AWG (приоритет: 1) --option AWG_<NAME> -> 2) DEF_AWG_<NAME>)
@@ -1499,8 +1491,7 @@ INST_CLIENT_MTU=${_valid_mtu}"
                     _final_val="${_def_val}"
                 fi
                 _esc_val="$(_escape_sq "${_final_val}")"
-                s_config="${s_config}
-INST_${_awg_var}='${_esc_val}'"
+            s_config="$(printf "%s\n%s" "${s_config}" "INST_${_awg_var}='${_esc_val}'")"
             fi  
         done
 
@@ -1509,14 +1500,10 @@ INST_${_awg_var}='${_esc_val}'"
             _hdr_key="$(dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "awg" "genkey")"
         fi
         _esc_val="$(_escape_sq "${_hdr_key}")"
-        s_config="${s_config}
-INST_AWG_HEADER_KEY='${_esc_val}'"
+        s_config="$(printf "%s\n%s" "${s_config}" "INST_AWG_HEADER_KEY='${_esc_val}'")"
     fi
-
-    s_config="$s_config
-"
 ######
-    printf "%s" "$s_config" > "${file_config}"
+    printf "%s\n" "$s_config" > "${file_config}"
     # Вывод конфигурационного файда в режиме debug
     [ "$is_debug" -ne "0" ] && {
         cat "${file_config}" | while read -r line; do
@@ -1797,8 +1784,8 @@ wg_install() {
         printf "SERVER_WG_IPV6=%s\n" "${INST_SERVER_WG_IPV6}"
         printf "SERVER_WG_IPV6_MASK=%s\n" "${INST_SERVER_WG_IPV6_MASK}"
         printf "SERVER_PORT=%s\n" "${INST_SERVER_PORT}"
-        printf "SERVER_PRIV_KEY=%s\n" "${INST_SERVER_PRIV_KEY}"
-        printf "SERVER_PUB_KEY=%s\n"  "${INST_SERVER_PUB_KEY}"
+        printf "SERVER_PRIV_KEY=%s\n" "'$(_escape_sq "${INST_SERVER_PRIV_KEY}")'"
+        printf "SERVER_PUB_KEY=%s\n"  "'$(_escape_sq "${INST_SERVER_PUB_KEY}")'"
         printf "CLIENT_DNS=%s\n" "${INST_CLIENT_DNS}"
         printf "ALLOWED_IPS=%s\n" "${INST_ALLOWED_IPS}"
         if [ -n "${_valid_inst_mtu}" ]; then
