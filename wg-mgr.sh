@@ -534,19 +534,26 @@ get_value_hand_param(){
     if [ -n "$1" ]; then
         local name="$1"
         debug "Подготовим переменную $name"
-        if [ -n "$2" ]; then
+        if [ -n "${2+x}" ] && [ -n "$2" ]; then
             result="$2"
         else
-            eval "result=\$$name"
-        fi  # значение по умолчанию ""
-        res="ARG_$name"
-        eval "val=\${$res:-}"
-        if [ -n "$val" ]; then
-            result="$val"
-        fi        
+            # Безопасное чтение значения переменной по имени без исполнения содержимого
+            eval "result=\${${name}:-}"
+        fi
+        local _is_arg_set
+        eval "_is_arg_set=\${ARG_${name}+x}"
+        if [ -n "${_is_arg_set}" ]; then
+            local val
+            eval "val=\${ARG_${name}}"
+            if [ -n "$val" ]; then
+                result="$val"
+            fi
+        fi
+        local esc_result
+        esc_result="$(_escape_sq "${result}")"
+        printf "%s='%s'" "${name}" "${esc_result}"
     fi
     debug "get_value_hand_param END =================================="
-    printf "$name=$result"
     return 0
 }
 
@@ -844,7 +851,7 @@ check_os() {
 # $1    - строка с переменными
 # $2    - имя переменной
 # $3    - значение по-умолчанию
-get_item_str() {
+get_item_str_old() {
     debug "get_item_str BEGIN"
     if [ -n "${1}" ]; then
         local val="$(echo "${1}" | sed -En "s/^(.*[; \t])??(${2})\s*=\s*([^'\";][^; ]*|[\"][^\"]*\"|['][^']*')[; \t]?.*$/\3/p")"
@@ -866,6 +873,107 @@ get_item_str() {
     fi
     debug "get_item_str END ==========================="
     return $res
+}
+
+# Вытащить из строки вида "имя1='знач1'; имя2=знач2 ..." значение по имени
+# $1 - строка с переменными
+# $2 - имя переменной
+# $3 - значение по-умолчанию
+get_item_str() {
+    debug "get_item_str BEGIN"
+    if [ -z "${1}" ] || [ -z "${2}" ]; then
+        printf '%s' "${3:-}"
+        debug "get_item_str END ==========================="
+        [ -n "${3}" ] && return 0 || return 1
+    fi
+
+    local val
+    val=$(printf '%s' "${1}" | awk -v key="${2}" '
+    BEGIN {
+        found = 0
+    }
+    {
+        # Ищем key= в строке
+        str = $0
+        while (match(str, "(^|[; \t])" key "[ \t]*=")) {
+            # Обрезаем до начала значения после "="
+            pos = RSTART + RLENGTH
+            rest = substr(str, pos)
+            sub(/^[ \t]+/, "", rest)
+            
+            # Если значение в одинарных кавычках (учитывая '\'' внутри)
+            if (substr(rest, 1, 1) == "\047") {
+                val = ""
+                i = 2
+                len = length(rest)
+                while (i <= len) {
+                    c = substr(rest, i, 1)
+                    if (c == "\047") {
+                        # Проверяем, не экранированная ли это кавычка '\''
+                        if (substr(rest, i, 4) == "\047\\\047\047") {
+                            val = val "\047"
+                            i += 4
+                            continue
+                        } else {
+                            found = 1
+                            break
+                        }
+                    }
+                    val = val c
+                    i++
+                }
+                if (found) { printf "%s", val; exit 0 }
+            }
+            # Если значение в двойных кавычках
+            else if (substr(rest, 1, 1) == "\"") {
+                val = ""
+                i = 2
+                len = length(rest)
+                while (i <= len) {
+                    c = substr(rest, i, 1)
+                    if (c == "\\" && i < len) {
+                        val = val substr(rest, i+1, 1)
+                        i += 2
+                        continue
+                    }
+                    if (c == "\"") {
+                        found = 1
+                        break
+                    }
+                    val = val c
+                    i++
+                }
+                if (found) { printf "%s", val; exit 0 }
+            }
+            # Если значение без кавычек (до ; или пробела)
+            else {
+                match(rest, /^[^; \t]*/)
+                val = substr(rest, RSTART, RLENGTH)
+                printf "%s", val
+                found = 1
+                exit 0
+            }
+            str = substr(str, pos)
+        }
+        if (!found) exit 1
+    }')
+
+    local rc=$?
+    if [ $rc -ne 0 ] || [ -z "${val}" ]; then
+        if [ -n "${3+x}" ] && [ -n "${3}" ]; then
+            printf '%s' "${3}"
+            debug "get_item_str END ==========================="
+            return 0
+        else
+            printf ''
+            debug "get_item_str END ==========================="
+            return 1
+        fi
+    fi
+
+    printf '%s' "${val}"
+    debug "get_item_str END ==========================="
+    return 0
 }
 
 # Начальная инициализация перед выполнением скриптом основной части
@@ -1947,7 +2055,7 @@ wg_install() {
         printf "%s\n" "$(get_value_hand_param "NFT_COUNTER" "counter")"
         printf "%s\n" "  ### IP сети, которые будут натиться"
         printf "%s\n" "  # NFT_NAT_NET=\"192.168.125.0/24, 192.168.126.0/24,192.168.225.0/24,192.168.226.0/24\""
-        printf "%s\n" "$(get_value_hand_param "NFT_NAT_NET" "\"\"")"
+        printf "%s\n" "$(get_value_hand_param "NFT_NAT_NET" "")"
         printf "%s\n" "  ### Список доверенных адресов из ИНЕТ'а"
         printf "%s\n" "  # NFT_LIST_TRUST_WAN='cl.vpn.mrovo.ru, cl-ang.vpn.mrovo.ru'"
         printf "%s\n" "$(get_value_hand_param "NFT_LIST_TRUST_WAN" "'cl.vpn.mrovo.ru, cl-ang.vpn.mrovo.ru'")"
@@ -2023,7 +2131,7 @@ wg_install() {
         printf "%s\n" "  # флаг удаления IP из бана, если он связался с сервисом WG (AWG)"
         printf "%s\n" "  #    =0 - не удаляет"
         printf "%s\n" "  #   <>0 - удаляет"
-        printf "%s\n" "$(get_value_hand_param "REMOVE_BAN_AFTER_RESPONSE" 0)"
+        printf "%s\n" "$(get_value_hand_param "FLAG_REMOVE_BAN_AFTER_RESPONSE" 0)"
     } >> "${file_hand_params}"
     # работа с настройками для iptables
     #if which iptables > /dev/null 2>&1; then
