@@ -34,3 +34,4 @@ iptables
 !iftables/*.templates
 
 devops
+**wg-temp
