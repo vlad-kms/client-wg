@@ -10,8 +10,9 @@
 # TODO Сделать, чтобы аргументы можно было передавать и <argname> <valname>, и <argname>=<valname>
 # TODO заменить exec_cmd-... на exec-pipe...
 # TODO реализовать в nft-tables в зависимости от параметра делать JUMP в CHAIN AWG_PORTSCAN или нет
+# TODO реализовать ALLOWED_IPS для клиентов
+# TODO разобраться с обфускацией, см. после exit в конце файла
 
-# TODO РЕШЕНО Заменить использовнаие $ARG_... на get_item_str get_value_hand_param . УЖЕ ВРОДЕ ЗАМЕНИЛ.
 
 # shellcheck disable=SC2034
 NC='\033[0m'
@@ -43,7 +44,7 @@ RED="${DRED}"
 OS_RELEASE="/etc/os-release"
 ARR_CMD='install uninstall client prepare'
 ARR_NAME_SERVICE='wg awg'
-AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES"
+AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES AWG_CONTENT_PADDING"
 
 ACTION_CLIENT='a add new d del delete list l count c'
 ACTION_CLIENT_ADD='a add new'
@@ -1159,27 +1160,24 @@ check_file_exists() {
 # $2 - маска файлов, по-умолчанию '*'
 set_mode() {
     debug "set_mode BEGIN ==============================="
+    local _ct _fm
+    local _regex='-name'
     if [ -z "$1" ]; then
-        local _ct='./'
+        _ct='./'
     else
-        local _ct="$1"
+        _ct="$1"
     fi
     if [ -z "$2" ]; then
-        local _fm='*.sh'
+        _fm='*.sh'
     else
-        local _fm="$2"
+        _fm="$2"
     fi
-    if [ -z "${is_debug}" ] || [ "${is_debug}" = "0" ]; then
-        find "$_ct" -type d -exec chmod 0700 {} \; > /dev/null
-        find "$_ct" -type f -exec chmod 0600 {} \; > /dev/null
-        find "$_ct" -type f -name "$_fm" -exec chmod 0700 {} \; > /dev/null
-    else
-        printf "${GREEN}\n" >&2
-        find "$_ct" -type d -exec chmod -v 0700 {} \; > /dev/null # 2>&2
-        find "$_ct" -type f -exec chmod -v 0600 {} \; > /dev/null # >&2
-        find "$_ct" -type f -name "$_fm" -exec chmod -v 0700 {} \; > /dev/null # >&2
-        printf "${NC}\n" >&2
+    if [ -n "$pipe_find_regex" ] && [ "$pipe_find_regex" -ne "0" ]; then
+        _regex='-regex'
     fi
+    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type d -exec chmod -v 0700 {} \;' "${_ct}"
+    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type f -exec chmod -v 0600 {} \;'  "${_ct}" 
+    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -regextype posix-egrep -type f $2 "$3" -exec chmod -v 0700 {} \;' "${_ct}" "${_regex}" "${_fm}"
     debug "set_mode END =================================="
 }
 
@@ -1909,7 +1907,7 @@ wg_install() {
                     _val="$(awg genkey)"
                 fi
                 _esc_val="$(_escape_sq "${_val}")"
-                printf "%s='%s'\n" "${_awg_var}" "${_esc_val}"
+                printf "%s=%s\n" "${_awg_var}" "'${_esc_val}'"
             done
         fi
     } > "${file_params}"
@@ -1980,6 +1978,10 @@ wg_install() {
             [ -n "${AWG_HEADER_KEY}" ] && printf "HeaderProtectionKey = %s\n" "${AWG_HEADER_KEY}"
             [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RANDOM_TRAILERS}"
             [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
+            [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
+            # TODO MARK 1
+            [ -n "${AWG_CONTENT_PADDING}" ] && printf "ContentPaddingAddition = %s\n" "${AWG_CONTENT_PADDING}"
+            
         fi
     } >> "${FILE_CONF_WG}"
     # права на файл конфигурации
@@ -2973,3 +2975,91 @@ main() {
 main "$@"
 
 exit
+
+# Параметры обфускации AmneziaWG. https://share.google/aimode/FGUQxhvGthzYoweKw
+# Разделение параметров: клиент против сервера
+#
+# Согласно спецификации AmneziaWG Wiki, принимающая сторона опознает входящие пакеты по длине (S1–S4) и диапазону заголовка (H1–H4),
+# а лишние пакеты до хендшейка просто молча отбрасывает.
+# Группа	Параметры	Где задаются и правила настройки
+# Только на клиенте
+#	I1 – I5	Прописываются только в конфиге инициатора (клиента).
+#           На сервере не нужны (сервер примет их как неизвестные пакеты и проигнорирует перед настоящим Handshake Initiation).
+# Локальные (могут отличаться)
+#	Jc, Jmin, Jmax, ContentPaddingAddition, RandomTrailers, DisableCookies	Настраиваются индивидуально для каждой стороны.
+#           При использовании I1–I5 на клиенте Jc обычно ставят в 0 или 1–2, чтобы DPI сначала увидел сигнатуру I1, а не случайный мусор.
+# Обязаны совпадать 1-в-1
+#   S1, S2, S3, S4, H1, H2, H3, H4, HeaderProtectionKey	Должны быть абсолютно идентичны на клиенте и на сервере
+#           (с учетом совместимости версий: диапазоны H1–H4 и S3–S4 требуют версию 2.0+, HeaderProtectionKey — 3.0+).
+
+#########
+# Полный конфиг клиента: мимикрия под QUIC (порт 443)
+#
+# [Interface]
+# PrivateKey = <ПРИВАТНЫЙ_КЛЮЧ_КЛИЕНТА>
+# Address = 10.8.1.2/32
+# DNS = 1.1.1.1, 1.0.0.1
+# MTU = 1280
+
+# # Локальные параметры клиента (отвечают за генерацию приманок)
+# Jc = 0
+# Jmin = 40
+# Jmax = 70
+# I1 = <b>0xc00000000108</b><r 8><b>0x08</b><r 8><b>0x004400</b><r 1180>
+# I2 = <b>0xd00000000108</b><r 8><b>0x08</b><r 8><r 320>
+# I3 = <b>0xe00000000108</b><r 8><b>0x08</b><r 8><r 640>
+
+# # Общие параметры (должны строго совпадать с конфигом сервера)
+# S1 = 64
+# S2 = 112
+# S3 = 32
+# S4 = 16
+# H1 = 104857600-104859000
+# H2 = 209715200-209718000
+# H3 = 314572800-314575000
+# H4 = 419430400-419435000
+
+# [Peer]
+# PublicKey = <ПУБЛИЧНЫЙ_КЛЮЧ_СЕРВЕРА>
+# PresharedKey = <PRESHARED_КЛЮЧ_ЕСЛИ_ИСПОЛЬЗУЕТСЯ>
+# Endpoint = <IP_ВАШЕГО_СЕРВЕРА>:443
+# AllowedIPs = 0.0.0.0/0, ::/0
+# PersistentKeepalive = 25
+
+#########
+# Полный конфиг клиента: мимикрия под DNS (порт 53)
+#
+# [Interface]
+# PrivateKey = <ПРИВАТНЫЙ_КЛЮЧ_КЛИЕНТА>
+# Address = 10.8.1.2/32
+# DNS = 1.1.1.1, 1.0.0.1
+# MTU = 1280
+
+# # Локальные параметры клиента (мимикрия под DNS-запросы)
+# Jc = 0
+# Jmin = 40
+# Jmax = 70
+# I1 = <r 2><b>0x010000010000000000000377777706676f6f676c6503636f6d0000010001</b>
+# I2 = <r 2><b>0x010000010000000000000a636c6f7564666c61726503636f6d00001c0001</b>
+
+# # Общие параметры (должны строго совпадать с конфигом сервера)
+# S1 = 64
+# S2 = 112
+# S3 = 32
+# S4 = 16
+# H1 = 104857600-104859000
+# H2 = 209715200-209718000
+# H3 = 314572800-314575000
+# H4 = 419430400-419435000
+
+# [Peer]
+# PublicKey = <ПУБЛИЧНЫЙ_КЛЮЧ_СЕРВЕРА>
+# PresharedKey = <PRESHARED_КЛЮЧ_ЕСЛИ_ИСПОЛЬЗУЕТСЯ>
+# Endpoint = <IP_ВАШЕГО_СЕРВЕРА>:53
+# AllowedIPs = 0.0.0.0/0, ::/0
+# PersistentKeepalive = 25
+
+# Примечание по серверной части:
+# Убедитесь, что значения S1–S4 и диапазоны H1–H4 в вашем серверном awg0.conf идентичны клиентским,
+# а S1 + 56 != S2. Если на сервере используется AmneziaWG 3.1 с HeaderProtectionKey,
+# этот ключ также необходимо скопировать в секцию [Interface] клиента, а значения S1–S4 сделать не меньше 12 байт.
