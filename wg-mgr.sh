@@ -43,7 +43,7 @@ RED="${DRED}"
 OS_RELEASE="/etc/os-release"
 ARR_CMD='install uninstall client prepare'
 ARR_NAME_SERVICE='wg awg'
-AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES"
+AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES AWG_CONTENT_PADDING"
 
 ACTION_CLIENT='a add new d del delete list l count c'
 ACTION_CLIENT_ADD='a add new'
@@ -1909,7 +1909,7 @@ wg_install() {
                     _val="$(awg genkey)"
                 fi
                 _esc_val="$(_escape_sq "${_val}")"
-                printf "%s='%s'\n" "${_awg_var}" "${_esc_val}"
+                printf "%s=%s\n" "${_awg_var}" "'${_esc_val}'"
             done
         fi
     } > "${file_params}"
@@ -1980,6 +1980,10 @@ wg_install() {
             [ -n "${AWG_HEADER_KEY}" ] && printf "HeaderProtectionKey = %s\n" "${AWG_HEADER_KEY}"
             [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RANDOM_TRAILERS}"
             [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
+            [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
+            # TODO MARK 1
+            [ -n "${AWG_CONTENT_PADDING}" ] && printf "ContentPaddingAddition = %s\n" "${AWG_CONTENT_PADDING}"
+            
         fi
     } >> "${FILE_CONF_WG}"
     # права на файл конфигурации
