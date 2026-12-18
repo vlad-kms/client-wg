@@ -8,7 +8,6 @@
 
 # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
 # TODO Сделать, чтобы аргументы можно было передавать и <argname> <valname>, и <argname>=<valname>
-# TODO реализовать ALLOWED_IPS для клиентов
 # TODO разобраться с обфускацией, см. после exit в конце файла
 # TODO пересмотреть функции check ip, get ip что-то не нравится, можно улучшить
 
@@ -1168,12 +1167,14 @@ set_mode() {
     else
         _fm="$2"
     fi
+    local opt_rtype=''
     if [ -n "$pipe_find_regex" ] && [ "$pipe_find_regex" -ne "0" ]; then
         _regex='-regex'
+        opt_rtype="-regextype posix-egrep"
     fi
     pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type d -exec chmod -v 0700 {} \;' "${_ct}"
     pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type f -exec chmod -v 0600 {} \;'  "${_ct}" 
-    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -regextype posix-egrep -type f $2 "$3" -exec chmod -v 0700 {} \;' "${_ct}" "${_regex}" "${_fm}"
+    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" $4 -type f $2 "$3" -exec chmod -v 0700 {} \;' "${_ct}" "${_regex}" "${_fm}" "${opt_rtype}"
     debug "set_mode END =================================="
 }
 
