@@ -8,8 +8,6 @@
 
 # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
 # TODO Сделать, чтобы аргументы можно было передавать и <argname> <valname>, и <argname>=<valname>
-# TODO заменить exec_cmd-... на exec-pipe...
-# TODO реализовать в nft-tables в зависимости от параметра делать JUMP в CHAIN AWG_PORTSCAN или нет
 # TODO реализовать ALLOWED_IPS для клиентов
 # TODO разобраться с обфускацией, см. после exit в конце файла
 # TODO пересмотреть функции check ip, get ip что-то не нравится, можно улучшить
@@ -2355,7 +2353,7 @@ client_action() {
         fi
         # адрес клиента с маской 32
         local _ipv4_client="$(get_item_str "$(get_ip_mask_4 "${ipv4}")" "ip")/32"
-        # IPv6 клиента
+        # IPv6 клиента с префиксом 128
         local _ipv6_client="$(get_item_str "$(get_ip_mask_6 "${ipv6}")" "ip")/128"
         debug "_ipv4_client: ${_ipv4_client}"
         debug "_ipv6_client: ${_ipv6_client}"
@@ -2369,10 +2367,9 @@ client_action() {
         fi
         debug "Address: ${_address}"
         # AllowedIPs для сервера
+        local _allowed_ips_srv="${_address}"
         if [ -n "${client_allowed_ips}" ]; then
-            local _allowed_ips_srv="${client_allowed_ips}"
-        else
-            local _allowed_ips_srv="${_address}"
+            _allowed_ips_srv="${_allowed_ips_srv}, ${client_allowed_ips}"
         fi
         debug "_allowed_ips_srv: ${_allowed_ips_srv}"
         # DNS для клиента $dns_list
@@ -2496,12 +2493,6 @@ client_action() {
             printf "%s\n" "${footer_client}"
         } >  "${serv_cfg}"
         # теперь все тоже самое записать в файл конфигурации для сервера $_file_wg
-        # local l1="$(exec_cmd_with_result echo "${title_client}")"
-        # local l2="$(exec_cmd_with_result echo "[Peer]")"
-        # local l3="$(exec_cmd_with_result echo "PublicKey = ${_client_key_pub}")"
-        # local l4="$(exec_cmd_with_result echo "PresharedKey = ${_client_key_pkey}")"
-        # local l5="$(exec_cmd_with_result echo "AllowedIPs = ${_allowed_ips_srv}")"
-        # local l6="$(exec_cmd_with_result echo "${footer_client}")"
         local l1="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${title_client}")"
         local l2="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "[Peer]")"
         local l3="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "PublicKey = ${_client_key_pub}")"
