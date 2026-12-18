@@ -12,7 +12,7 @@
 # TODO реализовать в nft-tables в зависимости от параметра делать JUMP в CHAIN AWG_PORTSCAN или нет
 # TODO реализовать ALLOWED_IPS для клиентов
 # TODO разобраться с обфускацией, см. после exit в конце файла
-
+# TODO пересмотреть функции check ip, get ip что-то не нравится, можно улучшить
 
 # shellcheck disable=SC2034
 NC='\033[0m'
@@ -42,7 +42,7 @@ PURPLE="${LPURPLE}"
 RED="${DRED}"
 
 OS_RELEASE="/etc/os-release"
-ARR_CMD='install uninstall client prepare'
+ARR_CMD='install uninstall client prepare test'
 ARR_NAME_SERVICE='wg awg'
 AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES AWG_CONTENT_PADDING"
 
@@ -2558,6 +2558,37 @@ client_action() {
     debug "client_action END   ============================"
 }
 
+_test_(){
+    if [ -z "$1" ]; then
+        echo "Использование: $0 test <имя_функции> [аргументы...]"
+        echo "Доступные функции в скрипте:"
+        awk '
+            /^[[:space:]]*[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*\(\)/ {
+                name = $0
+                sub(/^[[:space:]]*/, "", name)
+                sub(/[[:space:]]*\(\).*/, "", name)
+                if (name != "_test_") print "  " name
+            }
+        ' "$0"
+        err "ERROR: не указано имя функции для тестирования"
+        return 127
+    fi
+
+    local _test_cmd="$1"
+    shift
+    case "$(type "$_test_cmd" 2>/dev/null)" in
+        *"function"*)
+            is_debug=1
+            debug "test: $_test_cmd $*"
+            "$_test_cmd" "$@"
+            return $?
+            ;;
+        *)
+            err "ERROR: функция '$_test_cmd' не найдена" >&2
+            return 127
+            ;;
+    esac
+}
 # +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 # +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 # +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -2568,14 +2599,18 @@ main() {
     debug "main BEGIN +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
     if [ -z "$1" ]; then
         show_help
-        exit 1
+        return 1
     elif _startswith "$1" "-"; then
         err "Не указана команда ([ ${ARR_CMD} ]) перед флагом $1"
         show_help
-        exit 1
+        return 1
     else
         local cmd="$1"
         shift
+    fi
+    if [ "${cmd}" = "test" ]; then
+        _test_ "$@"
+        return $?
     fi
     # Проверить на допустимость команды, она должна быть одной из списка ARR_CMD
     local l_cmd="$(echo " ${ARR_CMD} " | sed -En "s/.*( $cmd ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -2959,7 +2994,7 @@ main() {
         "prepare")
             wg_prepare_file_config
         ;;
-        *)
+        # *)
             err "Неверная команда: ${cmd}"
             show_help
         ;;
