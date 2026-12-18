@@ -8,11 +8,8 @@
 
 # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
 # TODO Сделать, чтобы аргументы можно было передавать и <argname> <valname>, и <argname>=<valname>
-# TODO заменить exec_cmd-... на exec-pipe...
-# TODO реализовать в nft-tables в зависимости от параметра делать JUMP в CHAIN AWG_PORTSCAN или нет
-# TODO реализовать ALLOWED_IPS для клиентов
 # TODO разобраться с обфускацией, см. после exit в конце файла
-
+# TODO пересмотреть функции check ip, get ip что-то не нравится, можно улучшить
 
 # shellcheck disable=SC2034
 NC='\033[0m'
@@ -42,7 +39,7 @@ PURPLE="${LPURPLE}"
 RED="${DRED}"
 
 OS_RELEASE="/etc/os-release"
-ARR_CMD='install uninstall client prepare'
+ARR_CMD='install uninstall client prepare test'
 ARR_NAME_SERVICE='wg awg'
 AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES AWG_CONTENT_PADDING"
 
@@ -305,7 +302,7 @@ _format_pipe_cmd() {
 
 #
 exec_cmd() {
-    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
+    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
         "$@" > /dev/null 2>&1
         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
         # if [ "$is_debug" = "0" ]; then
@@ -326,7 +323,7 @@ exec_cmd() {
 exec_cmd_with_result() {
     local res=''
     # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
+    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
         res=$("$@")
         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
         # debug "${res}"
@@ -341,13 +338,11 @@ exec_cmd_with_result() {
 # USAGE:
 # exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
 # exec_pipe 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678'
-# если надо выполнить обязательно, невзирая на аргумент --dry-run, то
-# dry_run_ignore exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
-# если надо выполнить с выводом на экран результата выполнения, то
-# pipe_verbose=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
-# pipe_secret=1 exec_pipe... сигнализирует что в команде есть секреты в режиме dry-run их не выводить
+# pipe_dry_run_ignore exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value" --- если надо выполнить обязательно, невзирая на аргумент --dry-run
+# pipe_verbose=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"      --- если надо выполнить с выводом на экран результата выполнения
+# pipe_secret=1 exec_pipe...                                                        --- сигнализирует что в команде есть секреты в режиме dry-run их не выводить
 # pipe_secret=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
-# pipe_secret_result=1 exec_pipe... сигнализирует что в результате команде есть секреты и в режиме debug результат не выводить
+# pipe_secret_result=1 exec_pipe...                                                 --- сигнализирует что в результате команде есть секреты и в режиме debug результат не выводить
 # Возврат:
 # RC из команды шела
 ##
@@ -358,9 +353,9 @@ exec_pipe() {
     shift
     # Текст команды для выполнения
     local display_cmd="$(pipe_secret=${pipe_secret} _format_pipe_cmd "${cmd_str}" "$@")"
-    # Выполнить команду если не определен dry_run, или dry_run=0, или dry_run_ignore=1,
-    # т.е. если передан dry_run_ignore=1, то аргумент --dry-run игнорируется и команда выполняется всегда
-    if [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ] || [ "${dry_run_ignore}" = "1" ]; then
+    # Выполнить команду если не определен dry_run, или dry_run=0, или pipe_dry_run_ignore=1,
+    # т.е. если передан pipe_dry_run_ignore=1, то аргумент --dry-run игнорируется и команда выполняется всегда
+    if [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ] || [ "${pipe_dry_run_ignore}" = "1" ]; then
         # Выводим на экран ТОЛЬКО если включен is_debug И явно разрешен вывод (pipe_verbose=1)
         if [ -n "${is_debug}" ] && [ "${is_debug}" != "0" ] && [ "${pipe_verbose}" = "1" ]; then
             debug "${display_cmd}"
@@ -382,7 +377,7 @@ exec_pipe() {
 # res=$(exec_pipe_with_result 'printf "%s\n" "$1" | grep "$2"' "$string" "$value")
 # res=$(exec_pipe_with_result 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678')
 # если надо выполнить обязательно, невзирая на аргумент --dry-run, то
-# dry_run_ignore exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
+# pipe_dry_run_ignore exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
 # если надо выполнить с выводом на экран результата выполнения, то
 # pipe_verbose=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
 # pipe_secret=1 exec_pipe... сигнализирует что в команде есть секреты в режиме dry-run из не выводить
@@ -399,7 +394,7 @@ exec_pipe_with_result() {
     shift
     # Текст команды для выполнения
     local display_cmd="$(pipe_secret=${pipe_secret} _format_pipe_cmd "${cmd_str}" "$@")"
-    if [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ] || [ "${dry_run_ignore}" = "1" ]; then
+    if [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ] || [ "${pipe_dry_run_ignore}" = "1" ]; then
         if [ -n "${is_debug}" ] && [ "${is_debug}" != "0" ] && [ "${pipe_verbose}" = "1" ]; then
             debug "execute command: ${display_cmd}"
         fi
@@ -413,7 +408,7 @@ exec_pipe_with_result() {
     else
         printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${display_cmd}" >&2
     fi
-    # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${dry_run_ignore}" ]; then
+    # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
     #     if [ -n "${is_debug}" ] && [ "${is_debug}" -ne "0" ] && [ "${pipe_verbose}" = "1" ]; then
     #         debug "exec_pipe_with_result: ${cmd_str}"
     #     fi
@@ -989,16 +984,16 @@ init_os() {
     VERSION_ID="$(get_item_str  "${os_data}" "version_id")"
     if [ "${_os_}" = "alpine" ]; then
         # OS=alpine
-        exec_cmd apk update
+        pipe_verbose=1 exec_pipe 'apk update'
         # установить требуемые пакеты
-        # проверить что установлен coreutils, и если нет, то добавть в список устанавливаемых пакетов
-        if apk list --installed | grep coreutils > /dev/null; then
+        # проверить что установлен coreutils, и если нет, то добавить в список устанавливаемых пакетов
+        if apk list --installed | grep coreutils > /dev/null 2>&1; then
             local list_packet=''
         else
             local list_packet='coreutils'
         fi
-        # проверить что установлен virt-what, и если нет, то добавть в список устанавливаемых пакетов
-        if ! command -v virt-what >/dev/null; then
+        # проверить что установлен virt-what, и если нет, то добавить в список устанавливаемых пакетов
+        if ! command -v virt-what >/dev/null 2>&1; then
                 local list_packet="${list_packet} virt-what"
         fi
         # проверить что установлен sed совместимый с GNU, и если нет, то добавить в список устанавливаемых пакетов
@@ -1008,7 +1003,7 @@ init_os() {
         install_packages "${list_packet}"
     elif [ "${_os_}" = "debian" ] || [ "${_os_}" = "ubuntu" ]; then
         printf "${GREEN}"
-        exec_cmd apt-get update
+        pipe_verbose=1 exec_pipe 'apt-get -y update'
         printf "${NC}"
     fi
     debug "init_os END ================================="
@@ -1172,12 +1167,19 @@ set_mode() {
     else
         _fm="$2"
     fi
+    local opt_rtype=''
     if [ -n "$pipe_find_regex" ] && [ "$pipe_find_regex" -ne "0" ]; then
         _regex='-regex'
+
+        local os_data="$(check_os)"
+        ID="$(get_item_str "${os_data}" 'id')"
+        if [ ! "$ID" = 'alpine' ]; then
+            opt_rtype="-regextype posix-egrep"
+        fi
     fi
     pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type d -exec chmod -v 0700 {} \;' "${_ct}"
     pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type f -exec chmod -v 0600 {} \;'  "${_ct}" 
-    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -regextype posix-egrep -type f $2 "$3" -exec chmod -v 0700 {} \;' "${_ct}" "${_regex}" "${_fm}"
+    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" $4 -type f $2 "$3" -exec chmod -v 0700 {} \;' "${_ct}" "${_regex}" "${_fm}" "${opt_rtype}"
     debug "set_mode END =================================="
 }
 
@@ -1553,7 +1555,7 @@ wg_prepare_file_config() {
         # shellcheck disable=SC2154
         if command -v "$name_service" > /dev/null 2>&1; then
             # WIREGUARD SERVER PRIVATE KEY
-            local _priv_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
+            local _priv_key="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
         else
             # WIREGUARD SERVER PRIVATE KEY
             local _priv_key=""
@@ -1567,7 +1569,7 @@ wg_prepare_file_config() {
     # WIREGUARD SERVER PUBLIC KEY
     local _pub_key=''
     if [ -n "${_priv_key}" ]; then
-        local _pub_key="$(dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
+        local _pub_key="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
     fi
     _esc_val="$(_escape_sq "${_pub_key}")"
     s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PUB_KEY='${_esc_val}'")"
@@ -1604,7 +1606,7 @@ wg_prepare_file_config() {
 
         local _hdr_key="${ARG_AWG_HEADER_KEY}"
         if [ -z "${_hdr_key}" ] && command -v awg >/dev/null 2>&1; then
-            _hdr_key="$(dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "awg" "genkey")"
+            _hdr_key="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "awg" "genkey")"
         fi
         _esc_val="$(_escape_sq "${_hdr_key}")"
         s_config="$(printf "%s\n%s" "${s_config}" "INST_AWG_HEADER_KEY='${_esc_val}'")"
@@ -1824,8 +1826,6 @@ wg_install() {
             install_packages wireguard iptables systemd-resolved qrencode ipcalc
         fi
     elif [ "${OS}" = 'alpine' ]; then
-        # apk update > /dev/null 2>&1
-        # exec_cmd apk update
         install_packages wireguard-tools iptables libqrencode-tools ipcalc
         # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
         # INST_CLIENT_DNS=
@@ -1857,7 +1857,7 @@ wg_install() {
             fi
         else
             # wg установлен
-            INST_SERVER_PRIV_KEY=$(exec_cmd_with_result "$name_service" genkey)
+            INST_SERVER_PRIV_KEY=$(exec_pipe_with_result '$1 genkey' "$name_service")
         fi
     fi
     if [ -z "${is_wg_install}" ]; then
@@ -1927,18 +1927,11 @@ wg_install() {
         done
     }
     # Настройка sysctl Включить форвардинг на сервере
-    local c1="$(exec_cmd_with_result echo "net.ipv4.ip_forward = 1")"
-    local c2="$(exec_cmd_with_result echo "net.ipv6.conf.all.forwarding = 1")"
-    # shellcheck disable=SC2235
-    if [ -n "${c1}" ] && ([ -z "${dry_run}" ] || [ "${dry_run}" = "0" ]); then
-        printf "${c1}\n" > "${file_sysctl}"
-    fi
-    # shellcheck disable=SC2235
-    if [ -n "${c2}" ] && ([ -z "${dry_run}" ] || [ "${dry_run}" = "0" ]); then
-        printf "${c2}\n" >> "${file_sysctl}"
-    fi
+    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe 'printf "" > "$1"' "${file_sysctl}"
+    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe '[ -n "$1" ] && printf "%s\n" "$1" >> "$2"' "net.ipv4.ip_forward = 1" "${file_sysctl}"
+    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe '[ -n "$1" ] && printf "%s\n" "$1" >> "$2"' "net.ipv6.conf.all.forwarding = 1" "${file_sysctl}"
+    
     # Файл конфигурации WIREGUARD
-    # FILE_CONF_WG="$(realpath -m "$(_join_path "${path_wg}" "${SERVER_WG_NIC}.conf")")"
     FILE_CONF_WG="$(get_name_conf_file_wg "${SERVER_WG_NIC}")"
     printf "[Interface]\n" > "${FILE_CONF_WG}"
     local _addr_wg_serv=''
@@ -1979,7 +1972,6 @@ wg_install() {
             [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RANDOM_TRAILERS}"
             [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
             [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
-            # TODO MARK 1
             [ -n "${AWG_CONTENT_PADDING}" ] && printf "ContentPaddingAddition = %s\n" "${AWG_CONTENT_PADDING}"
             
         fi
@@ -1987,27 +1979,25 @@ wg_install() {
     # права на файл конфигурации
     chmod 0700 "${path_wg}" > /dev/null 2>&1
     chmod 0600 "${FILE_CONF_WG}" > /dev/null 2>&1
+
+    #Запуск сервиса Wireguard(AmneziasWG)
+    # имя сервиса
     local _sys_srv
     _sys_srv="$(get_name_sys_service)"
     if [ "${OS}" = "alpine" ]; then
-        #exec_cmd sysctl -p /etc/sysctl.d/wg.conf
+        # Подготовить файл сервиса, сделать его стартуемым и запустить сервис
         pipe_verbose=1 exec_pipe 'sysctl -p /etc/sysctl.d/wg.conf'
-        # exec_cmd rc-update add sysctl
         pipe_verbose=1 exec_pipe 'rc-update add sysctl'
-        # exec_cmd ln -s /etc/init.d/wg-quick "/etc/init.d/wg-quick.${SERVER_WG_NIC}"
         pipe_verbose=1 exec_pipe 'ln -s $1 $2' "/etc/init.d/wg-quick" "/etc/init.d/${_sys_srv}"
-        # exec_cmd rc-service "wg-quick.${SERVER_WG_NIC}" start
         pipe_verbose=1 exec_pipe 'rc-service $1 start' "${_sys_srv}"
-        # exec_cmd rc-update add "wg-quick.${SERVER_WG_NIC}"
         pipe_verbose=1 exec_pipe 'rc-update add $1' "${_sys_srv}"
     else
-        # exec_cmd sysctl --system
-        # exec_cmd systemctl enable "wg-quick@${SERVER_WG_NIC}"
-        # exec_cmd systemctl start "wg-quick@${SERVER_WG_NIC}"
+        # Подготовить файл сервиса, сделать его стартуемым и запустить сервис
         pipe_verbose=1 exec_pipe 'sysctl --system'
         pipe_verbose=1 exec_pipe 'systemctl enable $1' "${_sys_srv}"
-        exec_cmd systemctl start "${_sys_srv}"
+        exec_pipe 'systemctl start "$1"' "${_sys_srv}"
     fi
+
     # файл hand_params, дополнительные параметры
     {
         # здесь можно переопределить переменные из params.conf
@@ -2021,27 +2011,32 @@ wg_install() {
         printf "%s\n" "  # WG_PROTO=udp"
         printf "%s\n" "$(get_value_hand_param "WG_PROTO" "udp")"
     } > "${file_hand_params}"
+    local _net=""
     if command -v ipcalc > /dev/null; then
-        local _net="WG_NET=$(ipcalc "${SERVER_WG_IPV4}/${SERVER_WG_IPV4_MASK}" | grep -e "^Network:" | sed -En "s/^Network:\s*([^ \t]*).*$/\1/p")"
+        if [ -n "${SERVER_WG_IPV4}" ] && [ -n "${SERVER_WG_IPV4_MASK}" ]; then 
+            _net="WG_NET=$(ipcalc "${SERVER_WG_IPV4}/${SERVER_WG_IPV4_MASK}" | grep -e "^Network:" | sed -En "s/^Network:\s*([^ \t]*).*$/\1/p")"
+        fi
     else
-        local _net="$(get_value_hand_param "WG_NET" "")"
+        _net="$(get_value_hand_param "WG_NET" "")"
     fi
     {
         printf "%s\n" "  # CIDR ipv4 сети Wireguard"
         printf "%s\n" "  # WG_NET=172.26.26.0/24"
         printf "%s\n" "${_net}"
     } >> "${file_hand_params}"
+    _net=""
     if command -v ipcalc > /dev/null; then
+        local name_net=""
         if [ "${OS}" = 'alpine' ]; then
-            local _net="WG_NET6=$(ipcalc "${SERVER_WG_IPV6}/${SERVER_WG_IPV6_MASK}" | grep -e "^Network:" | sed -En "s/^Network:\s*([^ \t]*).*$/\1/p")"
-            # printf "WG_NET6=${_net}\n" >> "${file_hand_params}"
+            name_net='Network:'
         elif [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ]; then
-            local _net="WG_NET6=$(ipcalc "${SERVER_WG_IPV6}/${SERVER_WG_IPV6_MASK}" | grep -e "^Prefix:" | sed -En "s/^Prefix:\s*([^ \t]*).*$/\1/p")"
-            # printf "WG_NET6=${_net}\n" >> "${file_hand_params}"
+            name_net='Prefix:'
         fi
-    else
-        local _net="$(get_value_hand_param "WG_NET6" "")"
+        if [ -n "${SERVER_WG_IPV6}" ] && [ -n "${SERVER_WG_IPV6_MASK}" ]; then 
+            _net="WG_NET6=$(ipcalc "${SERVER_WG_IPV6}/${SERVER_WG_IPV6_MASK}" | grep -e "^${name_net}" | sed -En "s/^${name_net}\s*([^ \t]*).*$/\1/p")"
+        fi
     fi
+    _net="${_net:-"$(get_value_hand_param "WG_NET6" "")"}"
     {
         printf "%s\n" "  # CIDR ipv6 сети Wireguard"
         printf "%s\n" "  # WG_NET6='fd00:1111::0000/64'"
@@ -2225,22 +2220,17 @@ delete_client_config_serv() {
         local clnt_cfg="$(_join_path "${path_out}" "${_name}-client.conf")"
         local serv_cfg="$(_join_path "${path_out}" "${_name}-server.conf")"
         local clnt_qrc="$(_join_path "${path_out}" "${_name}-qrcode.png")"
-        exec_cmd rm -f "${clnt_cfg}"
-        exec_cmd rm -f "${serv_cfg}"
-        exec_cmd rm -f "${clnt_qrc}"
-        exec_cmd rm -f "${clnt_qrc}.ansiutf8"
+        pipe_verbose=1 exec_pipe 'rm -f "$1"' "${clnt_cfg}"
+        pipe_verbose=1 exec_pipe 'rm -f "$1"' "${serv_cfg}"
+        pipe_verbose=1 exec_pipe 'rm -f "$1"' "${clnt_qrc}"
+        pipe_verbose=1 exec_pipe 'rm -f "$1"' "${clnt_qrc}.ansiutf8"
         # удалить в файле конфигурации сервера инфу о клиенте
         if [ -n "${_file_wg}" ] && [ -f "${_file_wg}" ]; then
             local _esc_name="$(printf '%s' "${_name}" | sed 's/[][\.^$*+?(){}|]/\\&/g')"
             if grep -E "^${_etc}${_esc_name}${_dtc}" "${_file_wg}" > /dev/null; then
-                exec_cmd sed -i -En "/^${_btc}${_esc_name}${_dtc}/,/^${_etc}${_esc_name}${_dtc}/!p" "${_file_wg}"
+                exec_pipe 'sed -i -En "/^$1$2$3/,/^$4$2$3/!p" "$5"'  "${_btc}" "${_esc_name}" "${_dtc}" "${_etc}" "${_file_wg}"
             fi
         fi
-        # if [ -n "${_file_wg}" ]; then
-        #     if grep -E "^${_etc}${_name}${_dtc}" "${_file_wg}" > /dev/null; then
-        #         exec_cmd sed -i -En "/^${_btc}${_name}${_dtc}/,/^${_etc}${_name}${_dtc}/!p" "${_file_wg}"
-        #     fi
-        # fi
     fi
 }
 
@@ -2369,7 +2359,7 @@ client_action() {
         fi
         # адрес клиента с маской 32
         local _ipv4_client="$(get_item_str "$(get_ip_mask_4 "${ipv4}")" "ip")/32"
-        # IPv6 клиента
+        # IPv6 клиента с префиксом 128
         local _ipv6_client="$(get_item_str "$(get_ip_mask_6 "${ipv6}")" "ip")/128"
         debug "_ipv4_client: ${_ipv4_client}"
         debug "_ipv6_client: ${_ipv6_client}"
@@ -2383,10 +2373,9 @@ client_action() {
         fi
         debug "Address: ${_address}"
         # AllowedIPs для сервера
+        local _allowed_ips_srv="${_address}"
         if [ -n "${client_allowed_ips}" ]; then
-            local _allowed_ips_srv="${client_allowed_ips}"
-        else
-            local _allowed_ips_srv="${_address}"
+            _allowed_ips_srv="${_allowed_ips_srv}, ${client_allowed_ips}"
         fi
         debug "_allowed_ips_srv: ${_allowed_ips_srv}"
         # DNS для клиента $dns_list
@@ -2400,10 +2389,10 @@ client_action() {
         local clnt_cfg="$(_join_path "${path_out}" "${_name}-client.conf")"
         local serv_cfg="$(_join_path "${path_out}" "${_name}-server.conf")"
         local clnt_qrc="$(_join_path "${path_out}" "${_name}-qrcode.png")"
-        exec_cmd touch "${clnt_cfg}"
-        exec_cmd touch "${serv_cfg}"
-        exec_cmd chmod 0600 "${clnt_cfg}"
-        exec_cmd chmod 0600 "${serv_cfg}"
+        pipe_verbose=1 exec_pipe 'touch "$1"' "${clnt_cfg}"
+        pipe_verbose=1 exec_pipe 'touch "$1"' "${serv_cfg}"
+        pipe_verbose=1 exec_pipe 'touch "$1"' "${clnt_cfg}"
+        pipe_verbose=1 exec_pipe 'touch "$1"' "${serv_cfg}"
         # найти клиента с именем ${_name}, и если есть, то сначала удалить строки из wg.conf для его конфигурации
         # и затем создать новые строки
         if search_client "${_name}"; then
@@ -2510,13 +2499,12 @@ client_action() {
             printf "%s\n" "${footer_client}"
         } >  "${serv_cfg}"
         # теперь все тоже самое записать в файл конфигурации для сервера $_file_wg
-        local l1="$(exec_cmd_with_result echo "${title_client}")"
-        local l2="$(exec_cmd_with_result echo "[Peer]")"
-        local l3="$(exec_cmd_with_result echo "PublicKey = ${_client_key_pub}")"
-        local l4="$(exec_cmd_with_result echo "PresharedKey = ${_client_key_pkey}")"
-        local l5="$(exec_cmd_with_result echo "AllowedIPs = ${_allowed_ips_srv}")"
-        local l6="$(exec_cmd_with_result echo "${footer_client}")"
-        # printf "\n"                                     >> "${_file_wg}"
+        local l1="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${title_client}")"
+        local l2="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "[Peer]")"
+        local l3="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "PublicKey = ${_client_key_pub}")"
+        local l4="$(pipe_verbose=0 exec_pipe_with_result 'echo "$1"' "PresharedKey = ${_client_key_pkey}")"
+        local l5="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "AllowedIPs = ${_allowed_ips_srv}")"
+        local l6="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${footer_client}")"
         if [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ]; then
             {
                 printf "%s\n" "${l1}"
@@ -2558,6 +2546,37 @@ client_action() {
     debug "client_action END   ============================"
 }
 
+_test_(){
+    if [ -z "$1" ]; then
+        echo "Использование: $0 test <имя_функции> [аргументы...]"
+        echo "Доступные функции в скрипте:"
+        awk '
+            /^[[:space:]]*[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*\(\)/ {
+                name = $0
+                sub(/^[[:space:]]*/, "", name)
+                sub(/[[:space:]]*\(\).*/, "", name)
+                if (name != "_test_") print "  " name
+            }
+        ' "$0"
+        err "ERROR: не указано имя функции для тестирования"
+        return 127
+    fi
+
+    local _test_cmd="$1"
+    shift
+    case "$(LC_ALL=C type "$_test_cmd" 2>/dev/null)" in
+        *"function"* | *функция*)
+            is_debug=1
+            debug "test: $_test_cmd $*"
+            "$_test_cmd" "$@"
+            return $?
+            ;;
+        *)
+            err "ERROR: функция '$_test_cmd' не найдена" >&2
+            return 127
+            ;;
+    esac
+}
 # +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 # +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 # +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
@@ -2568,14 +2587,18 @@ main() {
     debug "main BEGIN +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
     if [ -z "$1" ]; then
         show_help
-        exit 1
+        return 1
     elif _startswith "$1" "-"; then
         err "Не указана команда ([ ${ARR_CMD} ]) перед флагом $1"
         show_help
-        exit 1
+        return 1
     else
         local cmd="$1"
         shift
+    fi
+    if [ "${cmd}" = "test" ]; then
+        _test_ "$@"
+        return $?
     fi
     # Проверить на допустимость команды, она должна быть одной из списка ARR_CMD
     local l_cmd="$(echo " ${ARR_CMD} " | sed -En "s/.*( $cmd ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
