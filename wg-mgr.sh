@@ -1170,7 +1170,12 @@ set_mode() {
     local opt_rtype=''
     if [ -n "$pipe_find_regex" ] && [ "$pipe_find_regex" -ne "0" ]; then
         _regex='-regex'
-        opt_rtype="-regextype posix-egrep"
+
+        local os_data="$(check_os)"
+        ID="$(get_item_str "${os_data}" 'id')"
+        if [ ! "$ID" = 'alpine' ]; then
+            opt_rtype="-regextype posix-egrep"
+        fi
     fi
     pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type d -exec chmod -v 0700 {} \;' "${_ct}"
     pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type f -exec chmod -v 0600 {} \;'  "${_ct}" 
