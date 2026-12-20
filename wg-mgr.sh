@@ -5,6 +5,7 @@
 # shellcheck disable=SC2329
 # shellcheck disable=SC3043
 # shellcheck disable=SC2016
+# shellcheck disable=SC2317
 
 # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
 # TODO Сделать, чтобы аргументы можно было передавать и <argname> <valname>, и <argname>=<valname>
@@ -42,6 +43,14 @@ OS_RELEASE="/etc/os-release"
 ARR_CMD='install uninstall client prepare test'
 ARR_NAME_SERVICE='wg awg'
 AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES AWG_CONTENT_PADDING"
+# общие, должны совпадать и на серевере и на клиенте
+NAME_PARAMS_OBFUSCATION_COMMON='S1 S2 S3 S4 H1 H2 H3 H4 HeaderProtectionKey RandomTrailers'
+# клиентские, у каждого клиента могут быть разные, лучше даже должны быть разные у клиентов
+NAME_PARAMS_OBFUSCATION_CLIENT='Jc Jmin Jmax I1 I2 I3 I4 I5 ContentPaddingAddition DisableCookies'
+# сессионные, у каждой стороны (клиент-сервер) свои, и могут не совпадать между клиентами.
+# Если их не использовать, то используются стнадртные AWG константы
+NAME_PARAMS_OBFUSCATION_LOCAL='RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts'
+
 
 ACTION_CLIENT='a add new d del delete list l count c'
 ACTION_CLIENT_ADD='a add new'
@@ -162,6 +171,11 @@ err() {
     msg_color="${RED}" msg "$@"
 }
 
+# Вывод ошибок
+warn() {
+    msg_color="${DCYAN}" msg "$@"
+}
+
 show_help() {
     # -a -c -d -e -f -h -i -k -l -n -o -p -r -s -u -w -x -6
     # -b -g -j -m -q -t -v -y -z 
@@ -241,12 +255,13 @@ show_help() {
 }
 
 set_var() {
-    local vn="$1"
-    if [ -z "$3" ]; then
-        eval "${vn}=\"${2}\""
-    else
-        eval "${vn}=\"${3}\""
+    if [ -z "$1" ]; then
+        return 1
     fi
+    local vn="$1"
+    local val="${3:-$2}"
+    eval "${vn}='$(_escape_sq "${val}")'"
+    return 0
 }
 
 # Проверить что текущий пользователь root, и если это не так, то прервать выполнение скрипта
@@ -484,7 +499,7 @@ parse_option() {
             case "$name" in
                 ''|*[!a-zA-Z0-9_]*)
                     is_export=0
-                    msg_color="${DCYAN}" msg "Пропускаем строку '${line}'. '$name' is NOT valid name variable"
+                    warn "Пропускаем строку '${line}'. '$name' is NOT valid name variable"
                 ;;
                 *)
                     # не валидное имя переменной
@@ -503,7 +518,7 @@ parse_option() {
             fi
         ;;
         *)
-            msg_color="${DCYAN}" msg "Пропускаем строку '${line}'. Неверный формат, д.б. NAME=VALUE"
+            warn "Пропускаем строку '${line}'. Неверный формат, д.б. NAME=VALUE"
             is_export=0
         ;;
     esac
@@ -869,6 +884,7 @@ get_item_str_old() {
         local res=1
     fi
     debug "get_item_str END ==========================="
+    # shellcheck disable=SC2086
     return $res
 }
 
@@ -1138,7 +1154,7 @@ check_file_exists() {
     if [ ! -f "${2}" ]; then
         # нет файла
         if [ "${1}" = "0" ]; then
-            err "${err_msg}"
+            warn "${err_msg}"
         else
             err "${err_msg}"
             # shellcheck disable=SC2086
@@ -1171,15 +1187,15 @@ set_mode() {
     if [ -n "$pipe_find_regex" ] && [ "$pipe_find_regex" -ne "0" ]; then
         _regex='-regex'
 
-        local os_data="$(check_os)"
+        local os_data="$(check_os 2)"
         ID="$(get_item_str "${os_data}" 'id')"
         if [ ! "$ID" = 'alpine' ]; then
             opt_rtype="-regextype posix-egrep"
         fi
     fi
-    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type d -exec chmod -v 0700 {} \;' "${_ct}"
-    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type f -exec chmod -v 0600 {} \;'  "${_ct}" 
-    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" $4 -type f $2 "$3" -exec chmod -v 0700 {} \;' "${_ct}" "${_regex}" "${_fm}" "${opt_rtype}"
+    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type d -exec chmod 0700 {} \;' "${_ct}"
+    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" -type f -exec chmod 0600 {} \;'  "${_ct}" 
+    pipe_verbose=$pipe_verbose exec_pipe 'find "$1" $4 -type f $2 "$3" -exec chmod 0700 {} \;' "${_ct}" "${_regex}" "${_fm}" "${opt_rtype}"
     debug "set_mode END =================================="
 }
 
@@ -1368,7 +1384,6 @@ get_ip_mask_6() {
     local mask="$(echo "${ip_full}" | sed -En "s/^[^${si6}/]*([${si6}]*)(\/([0-9]*)|[^/]?).*$/\3/p")"
     if ! check_ipv6_addr "${ip}" > /dev/null; then
         if [ "${flag_use_def}" = "1" ]; then
-            # local ip="${DEF_SERVER_WG_IPV6}"
             local ip="${2}"
         else
             local ip=""
@@ -1376,7 +1391,6 @@ get_ip_mask_6() {
     fi
     if ! check_ipv6_mask "${mask}"; then
         if [ "${flag_use_def}" = "1" ]; then
-            # local mask="${DEF_SERVER_WG_IPV6_MASK}"
             local mask="${3}"
         else
             local mask=""
@@ -1510,19 +1524,20 @@ wg_prepare_file_config() {
     # публичный интерфейс сервера
     INST_SERVER_PUB_NIC=$(ip route | grep default | sed -E 's/.*\sdev\s*([a-zA-Z0-9]*)\s.*/\1/')
     # INST_SERVER_PUB_NIC=$(_question "Внешний интерфейс" "${INST_SERVER_PUB_NIC}")
-    local s_config="INST_SERVER_PUB_NIC=${INST_SERVER_PUB_NIC}"
+    local s_config="INST_SERVER_PUB_NIC='$(_escape_sq "${INST_SERVER_PUB_NIC}")'"
     # публичный адрес сервера
     INST_SERVER_PUB_IP=$(ip -4 addr show "$INST_SERVER_PUB_NIC" | sed -nE 's|^.*\sinet\s([^/]*)/.*\sscope global.*$|\1|p') # | awk '{print $1}' | head -1)
     if [ -z "${INST_SERVER_PUB_IP}" ]; then
         INST_SERVER_PUB_IP=$(ip -6 addr show "$INST_SERVER_PUB_NIC" | sed -nE 's|^.*\sinet6\s([^/]*)/.*\sscope global.*$|\1|p')
     fi
-    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PUB_IP=${INST_SERVER_PUB_IP}")"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PUB_IP='$(_escape_sq "${INST_SERVER_PUB_IP}")'")"
     # WIREGUARD interface NIC. INST_SERVER_WG_NIC загружена из файла --config, и затем переопределана аргументом --wg-nic (если он передан скрипту)
-    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_NIC=${INST_SERVER_WG_NIC:=${DEF_SERVER_WG_NIC}}")"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_NIC='$(_escape_sq "${INST_SERVER_WG_NIC:=${DEF_SERVER_WG_NIC}}")'")"
     # WIREGUARD SERVER IPv4/MASK.
     # INST_SERVER_WG_IPV4 загружена из файла --config, и затем переопределана аргументом --ip4 (если он передан скрипту)
     # INST_SERVER_WG_IPV4_MASK загружена из файла --config, и затем переопределана аргументом --ip4 (если он передан скрипту)
-    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_IPV4=${INST_SERVER_WG_IPV4:=${DEF_SERVER_WG_IPV4}}/${INST_SERVER_WG_IPV4_MASK:=${DEF_SERVER_WG_IPV4_MASK}}")"
+    local inst_srv_ipv4="${INST_SERVER_WG_IPV4:=${DEF_SERVER_WG_IPV4}}/${INST_SERVER_WG_IPV4_MASK:=${DEF_SERVER_WG_IPV4_MASK}}"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_IPV4='$(_escape_sq "${inst_srv_ipv4}")'")"
     # WIREGUARD SERVER IPv6/MASK
     # INST_SERVER_WG_IPV6 загружена из файла --config, и затем переопределена аргументом --ip6 (если он передан скрипту)
     # INST_SERVER_WG_IPV6_MASK загружена из файла --config, и затем переопределена аргументом --ip6 (если он передан скрипту)
@@ -1534,7 +1549,7 @@ wg_prepare_file_config() {
     else
         _ip6=""
     fi
-    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_IPV6=${_ip6}")"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_IPV6='$(_escape_sq "${_ip6}")'")"
     # SERVER_PORT
     # INST_SERVER_PORT может быть определан аргументом --option SERVER_PORT=<value>, если не передали этот аргумент,
     # то берется случайное число из диапазона 49152-65535
@@ -1574,9 +1589,9 @@ wg_prepare_file_config() {
     _esc_val="$(_escape_sq "${_pub_key}")"
     s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PUB_KEY='${_esc_val}'")"
     # FIRST DNS FOR CLIENT 
-    s_config="$(printf "%s\n%s" "${s_config}" "INST_CLIENT_DNS=${dns_list:=${DEF_CLIENT_DNS}}")"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_CLIENT_DNS='$(_escape_sq "${dns_list:=${DEF_CLIENT_DNS}}")'")"
     # Разрешенные адреса для клиента
-    s_config="$(printf "%s\n%s" "${s_config}" "INST_ALLOWED_IPS=${client_allowed_ips:=${DEF_ALLOWED_IPS}}")"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_ALLOWED_IPS='$(_escape_sq "${client_allowed_ips:=${DEF_ALLOWED_IPS}}")'")"
     # CLIENT_MTU: пишем в --config ТОЛЬКО если задан (-m или --option CLIENT_MTU или DEF_CLIENT_MTU)
     # $client_mtu_arg вычисляется и валидируется в main()
     if [ -n "${client_mtu_arg}" ]; then
@@ -1589,54 +1604,37 @@ wg_prepare_file_config() {
     # Параметры обфускации AWG (приоритет: 1) --option AWG_<NAME> -> 2) DEF_AWG_<NAME>)
     if [ "${name_service}" = "awg" ]; then
         local _awg_var _arg_val _def_val _final_val _esc_val
-        #for _awg_var in AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES; do
         for _awg_var in $AWG_PARAMS; do
             if [ "${_awg_var}" != "AWG_HEADER_KEY" ]; then
-                eval "_arg_val=\${ARG_${_awg_var}}"
+                _arg_val="$(get_item_str "$(get_value_hand_param "${_awg_var}")" "${_awg_var}")"
                 eval "_def_val=\${DEF_${_awg_var}}"
-                if [ -n "${_arg_val+x}" ] && [ -n "${_arg_val}" ]; then
-                    _final_val="${_arg_val}"
-                else
-                    _final_val="${_def_val}"
+                _final_val="${_arg_val:-${_def_val}}"
+            elif [ "${_awg_var}" = "AWG_HEADER_KEY" ]; then
+                _arg_val="$(get_item_str "$(get_value_hand_param "${_awg_var}")" "${_awg_var}")"
+                if [ -z "$_arg_val" ]; then
+                    _arg_val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "awg" "genkey")"
                 fi
-                _esc_val="$(_escape_sq "${_final_val}")"
-            s_config="$(printf "%s\n%s" "${s_config}" "INST_${_awg_var}='${_esc_val}'")"
+                _final_val="${_arg_val}"
             fi  
+            _esc_val="$(_escape_sq "${_final_val}")"
+            s_config="$(printf "%s\n%s" "${s_config}" "INST_${_awg_var}='${_esc_val}'")"
         done
-
-        local _hdr_key="${ARG_AWG_HEADER_KEY}"
-        if [ -z "${_hdr_key}" ] && command -v awg >/dev/null 2>&1; then
-            _hdr_key="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "awg" "genkey")"
-        fi
-        _esc_val="$(_escape_sq "${_hdr_key}")"
-        s_config="$(printf "%s\n%s" "${s_config}" "INST_AWG_HEADER_KEY='${_esc_val}'")"
     fi
 ######
     printf "%s\n" "$s_config" > "${file_config}"
+    pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_config}"
     # Вывод конфигурационного файда в режиме debug
     [ "$is_debug" -ne "0" ] && {
         cat "${file_config}" | while read -r line; do
             if printf "%s" "${line}"  | grep -E -q 'INST_SERVER_PRIV_KEY|INST_SERVER_PUB_KEY|INST_AWG_HEADER_KEY'; then
-                # вывод парметров с секретом
+                # вывод параметров с секретом
                 secret_after_equal=1 debug "$line"
             else
-                # вывод парметров без секрета
+                # вывод параметров без секрета
                 debug "$line"
             fi
         done
     }
-    # TODO Это скорее всего не надо
-    # # Подготовить файл с последними аргументами при установке WG
-    # {
-    #     printf "# сохраненные аргументы для запуска\n"
-    #     printf "path_wg=%s\n" "${_a_path_wg}"
-    #     printf "file_params=%s\n" "${_a_file_params}"
-    #     printf "file_hand_params=%s\n" "${_a_file_hand_params}"
-    #     printf "path_out=%s\n" "${_a_path_out}"
-    #     printf "file_rules_firewall=%s\n" "${_a_file_rules_firewall}"
-    #     # shellcheck disable=SC2154
-    #     printf "name_service=%s\n" "${name_service}"
-    # } >  "${file_args}"
     debug "wg_prepare_file_config END  =========================="
 }
 
@@ -1675,7 +1673,8 @@ inst_iptables(){
 
             printf "PostUp=${script_rules} add\n" >> "${FILE_CONF_WG}"
             printf "PostDown=${script_rules} delete\n" >> "${FILE_CONF_WG}"
-            chmod +x "${script_rules}"
+            # chmod +x "${script_rules}"
+            pipe_verbose=1 exec_pipe 'chmod +x "$1"' "${script_rules}"
             local result=0
         else
             # нет файла с правилами для iptables
@@ -1843,7 +1842,6 @@ wg_install() {
     fi
     # # Make sure the directory exists (this does not seem the be the case on fedora)
     # mkdir /etc/wireguard >/dev/null 2>&1
-    # chmod 600 -R /etc/wireguard/
     # Создать приватный и публичный ключи, если их нет
     if [ -z "${INST_SERVER_PRIV_KEY}" ]; then
         if [ -z "${is_wg_install}" ]; then
@@ -1883,30 +1881,32 @@ wg_install() {
     fi
     # Сохранить параметры WireGuard в $file_params
     {
-        printf "SERVER_PUB_NIC=%s\n" "${INST_SERVER_PUB_NIC}"
-        printf "SERVER_PUB_IP=%s\n"  "${INST_SERVER_PUB_IP}"
-        printf "SERVER_WG_NIC=%s\n"  "${INST_SERVER_WG_NIC}"
-        printf "SERVER_WG_IPV4=%s\n" "${INST_SERVER_WG_IPV4}"
-        printf "SERVER_WG_IPV4_MASK=%s\n" "${INST_SERVER_WG_IPV4_MASK}"
-        printf "SERVER_WG_IPV6=%s\n" "${INST_SERVER_WG_IPV6}"
-        printf "SERVER_WG_IPV6_MASK=%s\n" "${INST_SERVER_WG_IPV6_MASK}"
-        printf "SERVER_PORT=%s\n" "${INST_SERVER_PORT}"
-        printf "SERVER_PRIV_KEY=%s\n" "'$(_escape_sq "${INST_SERVER_PRIV_KEY}")'"
-        printf "SERVER_PUB_KEY=%s\n"  "'$(_escape_sq "${INST_SERVER_PUB_KEY}")'"
-        printf "CLIENT_DNS=%s\n" "${INST_CLIENT_DNS}"
-        printf "ALLOWED_IPS=%s\n" "${INST_ALLOWED_IPS}"
+        printf "SERVER_PUB_NIC='%s'\n" "$(_escape_sq "${INST_SERVER_PUB_NIC}")"
+        printf "SERVER_PUB_IP='%s'\n"  "$(_escape_sq "${INST_SERVER_PUB_IP}")"
+        printf "SERVER_WG_NIC='%s'\n"  "$(_escape_sq "${INST_SERVER_WG_NIC}")"
+        printf "SERVER_WG_IPV4='%s'\n" "$(_escape_sq "${INST_SERVER_WG_IPV4}")"
+        printf "SERVER_WG_IPV4_MASK='%s'\n" "$(_escape_sq "${INST_SERVER_WG_IPV4_MASK}")"
+        printf "SERVER_WG_IPV6='%s'\n" "$(_escape_sq "${INST_SERVER_WG_IPV6}")"
+        printf "SERVER_WG_IPV6_MASK='%s'\n" "$(_escape_sq "${INST_SERVER_WG_IPV6_MASK}")"
+        printf "SERVER_PORT='%s'\n" "$(_escape_sq "${INST_SERVER_PORT}")"
+        printf "SERVER_PRIV_KEY='%s'\n" "$(_escape_sq "${INST_SERVER_PRIV_KEY}")"
+        printf "SERVER_PUB_KEY='%s'\n"  "$(_escape_sq "${INST_SERVER_PUB_KEY}")"
+        printf "CLIENT_DNS='%s'\n" "$(_escape_sq "${INST_CLIENT_DNS}")"
+        printf "ALLOWED_IPS='%s'\n" "$(_escape_sq "${INST_ALLOWED_IPS}")"
         if [ -n "${_valid_inst_mtu}" ]; then
-            printf "CLIENT_MTU=%s\n" "${_valid_inst_mtu}"
+            printf "CLIENT_MTU='%s'\n" "$(_escape_sq "${_valid_inst_mtu}")"
         fi
         if [ "${name_service}" = "awg" ]; then
-            local _awg_var _val _esc_val
+            local _awg_var def_val _arg_val _esc_val _final_val
             #for _awg_var in AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES; do
             for _awg_var in $AWG_PARAMS; do
-                eval "_val=\${ARG_${_awg_var}:-\${INST_${_awg_var}:-\${DEF_${_awg_var}}}}"
-                if [ "${_awg_var}" = "AWG_HEADER_KEY" ] && [ -z "${_val}" ] && command -v awg >/dev/null 2>&1; then
-                    _val="$(awg genkey)"
+                eval "_def_val=\${INST_${_awg_var}:-\${DEF_${_awg_var}}}"
+                _arg_val="$(get_item_str "$(get_value_hand_param "${_awg_var}")" "${_awg_var}")"
+                _final_val="${_arg_val:-${_def_val}}"
+                if [ "${_awg_var}" = "AWG_HEADER_KEY" ] && [ -z "${_final_val}" ] && command -v "${name_service}" >/dev/null 2>&1; then
+                    _final_val="$(pipe_secret=1 pipe_secret_result=1 exec_pipe_with_result '$1 genkey' "${name_service}")"
                 fi
-                _esc_val="$(_escape_sq "${_val}")"
+                _esc_val="$(_escape_sq "${_final_val}")"
                 printf "%s=%s\n" "${_awg_var}" "'${_esc_val}'"
             done
         fi
@@ -1927,9 +1927,9 @@ wg_install() {
         done
     }
     # Настройка sysctl Включить форвардинг на сервере
-    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe 'printf "" > "$1"' "${file_sysctl}"
-    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe '[ -n "$1" ] && printf "%s\n" "$1" >> "$2"' "net.ipv4.ip_forward = 1" "${file_sysctl}"
-    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe '[ -n "$1" ] && printf "%s\n" "$1" >> "$2"' "net.ipv6.conf.all.forwarding = 1" "${file_sysctl}"
+    pipe_dry_run_ignore=0 pipe_verbose=1 exec_pipe 'printf "" > "$1"' "${file_sysctl}"
+    pipe_dry_run_ignore=0 pipe_verbose=1 exec_pipe '[ -n "$1" ] && printf "%s\n" "$1" >> "$2"' "net.ipv4.ip_forward = 1" "${file_sysctl}"
+    pipe_dry_run_ignore=0 pipe_verbose=1 exec_pipe '[ -n "$1" ] && printf "%s\n" "$1" >> "$2"' "net.ipv6.conf.all.forwarding = 1" "${file_sysctl}"
     
     # Файл конфигурации WIREGUARD
     FILE_CONF_WG="$(get_name_conf_file_wg "${SERVER_WG_NIC}")"
@@ -1971,14 +1971,18 @@ wg_install() {
             [ -n "${AWG_HEADER_KEY}" ] && printf "HeaderProtectionKey = %s\n" "${AWG_HEADER_KEY}"
             [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RANDOM_TRAILERS}"
             [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
-            [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
             [ -n "${AWG_CONTENT_PADDING}" ] && printf "ContentPaddingAddition = %s\n" "${AWG_CONTENT_PADDING}"
-            
         fi
     } >> "${FILE_CONF_WG}"
     # права на файл конфигурации
-    chmod 0700 "${path_wg}" > /dev/null 2>&1
-    chmod 0600 "${FILE_CONF_WG}" > /dev/null 2>&1
+    # chmod 0700 "${path_wg}" > /dev/null 2>&1
+    # chmod 0600 "${FILE_CONF_WG}" > /dev/null 2>&1
+    # chmod 0600 "${file_params}" > /dev/null 2>&1
+    pipe_verbose=1 exec_pipe 'chmod 0700 "$1"' "${path_wg}"
+    pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${FILE_CONF_WG}"
+    pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_params}"
+
+    
 
     #Запуск сервиса Wireguard(AmneziasWG)
     # имя сервиса
@@ -2014,7 +2018,7 @@ wg_install() {
     local _net=""
     if command -v ipcalc > /dev/null; then
         if [ -n "${SERVER_WG_IPV4}" ] && [ -n "${SERVER_WG_IPV4_MASK}" ]; then 
-            _net="WG_NET=$(ipcalc "${SERVER_WG_IPV4}/${SERVER_WG_IPV4_MASK}" | grep -e "^Network:" | sed -En "s/^Network:\s*([^ \t]*).*$/\1/p")"
+            _net="WG_NET='$(ipcalc "${SERVER_WG_IPV4}/${SERVER_WG_IPV4_MASK}" | grep -e "^Network:" | sed -En "s/^Network:\s*([^ \t]*).*$/\1/p")'"
         fi
     else
         _net="$(get_value_hand_param "WG_NET" "")"
@@ -2033,7 +2037,7 @@ wg_install() {
             name_net='Prefix:'
         fi
         if [ -n "${SERVER_WG_IPV6}" ] && [ -n "${SERVER_WG_IPV6_MASK}" ]; then 
-            _net="WG_NET6=$(ipcalc "${SERVER_WG_IPV6}/${SERVER_WG_IPV6_MASK}" | grep -e "^${name_net}" | sed -En "s/^${name_net}\s*([^ \t]*).*$/\1/p")"
+            _net="WG_NET6='$(ipcalc "${SERVER_WG_IPV6}/${SERVER_WG_IPV6_MASK}" | grep -e "^${name_net}" | sed -En "s/^${name_net}\s*([^ \t]*).*$/\1/p")'"
         fi
     fi
     _net="${_net:-"$(get_value_hand_param "WG_NET6" "")"}"
@@ -2079,7 +2083,7 @@ wg_install() {
         printf "%s\n" "  ### 0 - systemd_resolved; 1 - dnsmasq"
         printf "%s\n" "  ### TODO ПОКА не используется."
         printf "%s\n" "  # USED_DNS=0"
-        printf "%s\n" "USED_DNS=0"
+        printf "%s\n" "USED_DNS='0'"
         printf "%s\n" "  ### Список proto.port:ip.port для правила DNAT"
         printf "%s\n" "  # NFT_MAP_DNAT=\"
   #     tcp . 80   : 192.168.15.79 . 80,
@@ -2348,13 +2352,13 @@ client_action() {
         # Проверить что передали ipv4 и ipv6, если указано использовать ipv6 (есть аргумент --use-ipv6)
         if [ -z "${ipv4}" ]; then
             err "Для сервера Wireguard должен быть обязательно указан IPv4"
-            exit 1
+            return 1
         fi
         # WIREGUARD SERVER IPv6/MASK
         if [ -z "${ipv6}" ]; then
             if [ -n "${use_ipv6}" ] && [ "${use_ipv6}" != "0" ]; then
                 err "Т.к. --use-ipv6 указан в аргументах запуска, то адрес ipv6 обязателен. А он не указан"
-                exit 1
+                return 1
             fi
         fi
         # адрес клиента с маской 32
@@ -2365,7 +2369,7 @@ client_action() {
         debug "_ipv6_client: ${_ipv6_client}"
         local _address="${_ipv4_client}"
         if [ -n "${use_ipv6}" ] && [ "${use_ipv6}" != "0" ] && [ -n "${_ipv6_client}" ]; then
-            if [ -z "${_address}" ]; then
+            if [ -z "${ipv4}" ]; then
                 local _address="${_ipv6_client}"
             else
                 local _address="${_ipv4_client}, ${_ipv6_client}"
@@ -2391,8 +2395,8 @@ client_action() {
         local clnt_qrc="$(_join_path "${path_out}" "${_name}-qrcode.png")"
         pipe_verbose=1 exec_pipe 'touch "$1"' "${clnt_cfg}"
         pipe_verbose=1 exec_pipe 'touch "$1"' "${serv_cfg}"
-        pipe_verbose=1 exec_pipe 'touch "$1"' "${clnt_cfg}"
-        pipe_verbose=1 exec_pipe 'touch "$1"' "${serv_cfg}"
+        pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${clnt_cfg}"
+        pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${serv_cfg}"
         # найти клиента с именем ${_name}, и если есть, то сначала удалить строки из wg.conf для его конфигурации
         # и затем создать новые строки
         if search_client "${_name}"; then
@@ -2467,6 +2471,7 @@ client_action() {
                 [ -n "${AWG_HEADER_KEY}" ] && printf "HeaderProtectionKey = %s\n" "${AWG_HEADER_KEY}"
                 [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RANDOM_TRAILERS}"
                 [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
+                [ -n "${AWG_CONTENT_PADDING}" ] && printf "ContentPaddingAddition = %s\n" "${AWG_CONTENT_PADDING}"
             fi
             printf "\n"
             printf "[Peer]\n"
@@ -2608,6 +2613,7 @@ main() {
         exit 1
     fi
     local _a_file_params=""
+    local _a_file_config=""
     local _a_path_out=""
     local _a_path_wg=""
     local client_name=""
@@ -2619,7 +2625,7 @@ main() {
     while [ ${#} -gt 0 ]; do
         case "${1}" in
             -c | --config)
-                file_config="$(_trim "$2")"
+                _a_file_config="$(_trim "$2")"
                 shift
             ;;
             -p | --params)
@@ -2744,18 +2750,22 @@ main() {
     debug "Инициализация закончилась...\n"
 
     is_update_file_args="${is_update_file_args:-0}"
-    file_config="$(_add_current_dot "${file_config:-"$VARS_FOR_INSTALL"}")"
-    mkdir -p "$(dirname "${file_config}")" > /dev/null
     file_args="$(_add_current_dot "${file_args}")"
     mkdir -p "$(dirname "${file_args}")" > /dev/null
     if [ -f "${file_args}" ]; then
         # shellcheck source=/dev/null
         . "${file_args}"
     fi
-    cmd=${cmd:-install}
-    # is_file_args пустая, если не задавали аргумент -f (--file-args)
-    # Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
 
+    # Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
+    # file_config
+    ###file_config="$(_add_current_dot "${file_config:-"$VARS_FOR_INSTALL"}")"
+    ###mkdir -p "$(dirname "${file_config}")" > /dev/null
+    # если путь относительный — резолвим от текущей директории запуска скрипта
+    _a_file_config="$(realpath -m "$(_add_current_dot "${_a_file_config:-${file_config:-$VARS_FOR_INSTALL}}")")"
+    # если надо, чтобы относительный --config клеился к _a_path_wg, как params.conf, тогда используй
+    # temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_config:-${file_config:-$VARS_FOR_INSTALL}}")")"
+    # _a_file_config="$(realpath -m "${temp_path}")"
     # name_service
     _a_name_service="${_a_name_service:-${name_service:-wg}}"
     # path_wg
@@ -2774,6 +2784,7 @@ main() {
     local _a_path_out="$(realpath -m "$(_add_current_dot "${_a_path_out:-${temp_path}}")")"
     local _a_file_rules_firewall="$(_add_current_dot "${_a_file_rules_firewall:-./iptables/default-iptables.rules}")"
     set_var keepalive "0" "${keepalive}"
+    set_var file_config "${file_config}" "${_a_file_config}"
     set_var name_service "${name_service}" "${_a_name_service}"
     set_var path_wg "${path_wg}" "${_a_path_wg}"
     set_var file_params "${file_params}" "${_a_file_params}"
@@ -2795,12 +2806,13 @@ main() {
     if [ -n "${is_update_file_args}" ] && [ "${is_update_file_args}" != "0" ] || [ ! -f "$file_args" ]; then
         {
             printf "# сохраненные аргументы для запуска\n"
-            printf "path_wg=%s\n" "${path_wg}"
-            printf "file_params=%s\n" "${file_params}"
-            printf "file_hand_params=%s\n" "${file_hand_params}"
-            printf "path_out=%s\n" "${path_out}"
-            printf "file_rules_firewall=%s\n" "${file_rules_firewall}"
-            printf "name_service=%s\n" "${name_service}"
+            printf "path_wg='%s'\n" "$(_escape_sq "${path_wg}")"
+            printf "file_config='%s'\n" "$(_escape_sq "${file_config}")"
+            printf "file_params='%s'\n" "$(_escape_sq "${file_params}")"
+            printf "file_hand_params='%s'\n" "$(_escape_sq "${file_hand_params}")"
+            printf "path_out='%s'\n" "$(_escape_sq "${path_out}")"
+            printf "file_rules_firewall='%s'\n" "$(_escape_sq "${file_rules_firewall}")"
+            printf "name_service='%s'\n" "$(_escape_sq "${name_service}")"
         } > "${file_args}"
     fi
     # аргументы, которые не сохраняются, не имеют значений по-умолчанию и не настраиваются предварительно
@@ -2863,52 +2875,67 @@ main() {
 
     # создать каталоги
     local path_file_params="$(dirname "${file_params}")"
+    local path_file_config="$(dirname "${file_config}")"
     debug "Создаем каталоги: ${path_wg} ; ${path_out} ; ${path_file_params}"
     if [ -n "${path_wg}" ]; then mkdir -p "${path_wg}" > /dev/null; fi
     if [ -n "${path_out}" ]; then mkdir -p "${path_out}" > /dev/null; fi
     if [ -n "${path_file_params}" ]; then mkdir -p "${path_file_params}" > /dev/null; fi
-    # создать каталоги
+    if [ -n "${path_file_config}" ]; then mkdir -p "${path_file_config}" > /dev/null; fi
+    # владелец на каталоги
     chown -R root:root "${path_wg}" > /dev/null
     chown -R root:root "${path_out}" > /dev/null
     chown -R root:root "${path_file_params}" > /dev/null
+    # chown -R root:root "${path_file_config}" > /dev/null
     # установить права на созданные каталоги, их подкаталоги и файлы
     set_mode "${path_wg}"
     set_mode "${path_out}"
     set_mode "${path_file_params}"
+    # set_mode "${path_file_config}"
 
     # проверить наличие файла с конфигурацией для установки WG
     if check_file_exists 0 "${file_config}"; then
         # shellcheck source=/dev/null
-        . "${file_config}" #> /dev/null # 2>&1
+        . "${file_config}"
     fi
     # переопределить переменную из файла file_config, если есть соответствующий аргумент командной строки --wg-nic <val> || -t "SERVER_WG_NIC=<val>"
     # INST_SERVER_WG_NIC
     if [ -n "${nic_name_arg}" ]; then
         INST_SERVER_WG_NIC="${nic_name_arg}"
     fi
+    debug "INST_SERVER_WG_NIC____: ${INST_SERVER_WG_NIC}"
     # INST_SERVER_WG_IPV4/INST_SERVER_WG_IPV4_MASK
     # WIREGUARD SERVER IPv4/MASK
-    if [ -n "${ipv4}" ]; then
-        local _ip_="$(get_ip_mask_4 "${ipv4}")"
-        INST_SERVER_WG_IPV4="$(get_item_str "${_ip_}" "ip")"
-        INST_SERVER_WG_IPV4_MASK="$(get_item_str "${_ip_}" "mask")"
-    else
-        INST_SERVER_WG_IPV4_MASK="$(get_item_str "${INST_SERVER_WG_IPV4}" "mask")"
-        INST_SERVER_WG_IPV4="$(get_item_str "${INST_SERVER_WG_IPV4}" "ip")"
-    fi
+    local _ip_="$(get_ip_mask_4 "${ipv4:-${INST_SERVER_WG_IPV4}}")"
+    # if [ -n "${ipv4}" ]; then
+    #     _ip_="$(get_ip_mask_4 "${ipv4}")"
+    #     INST_SERVER_WG_IPV4="$(get_item_str "${_ip_}" "ip")"
+    #     INST_SERVER_WG_IPV4_MASK="$(get_item_str "${_ip_}" "mask")"
+    # else
+    #     _ip_="$(get_ip_mask_4 "${INST_SERVER_WG_IPV4}")"
+    #     INST_SERVER_WG_IPV4_MASK="$(get_item_str "${INST_SERVER_WG_IPV4}" "mask")"
+    #     INST_SERVER_WG_IPV4="$(get_item_str "${INST_SERVER_WG_IPV4}" "ip")"
+    # fi
+    INST_SERVER_WG_IPV4="$(get_item_str "${_ip_}" "ip")"
+    INST_SERVER_WG_IPV4_MASK="$(get_item_str "${_ip_}" "mask")"
+    debug "INST_SERVER_WG_IPV4_________: ${INST_SERVER_WG_IPV4}"
+    debug "INST_SERVER_WG_IPV4_MASK____: ${INST_SERVER_WG_IPV4_MASK}"
     # INST_SERVER_WG_IPV6/INST_SERVER_WG_IPV6_MASK
     # WIREGUARD SERVER IPv6/MASK
-    if [ -n "${ipv6}" ]; then
-        local _ip_="$(get_ip_mask_6 "${ipv6}")"
-        INST_SERVER_WG_IPV6="$(get_item_str "${_ip_}" "ip")"
-        INST_SERVER_WG_IPV6_MASK="$(get_item_str "${_ip_}" "mask")"
-    else
-        INST_SERVER_WG_IPV6_MASK="$(get_item_str "${INST_SERVER_WG_IPV6}" "mask")"
-        INST_SERVER_WG_IPV6="$(get_item_str "${INST_SERVER_WG_IPV6}" "ip")"
-    fi
-    # INST_CLIENT_DNS
+    local _ip_="$(get_ip_mask_6 "${ipv6:-${INST_SERVER_WG_IPV6}}")"
+    # if [ -n "${ipv6}" ]; then
+    #     local _ip_="$(get_ip_mask_6 "${ipv6}")"
+    #     INST_SERVER_WG_IPV6="$(get_item_str "${_ip_}" "ip")"
+    #     INST_SERVER_WG_IPV6_MASK="$(get_item_str "${_ip_}" "mask")"
+    # else
+    #     INST_SERVER_WG_IPV6_MASK="$(get_item_str "${INST_SERVER_WG_IPV6}" "mask")"
+    #     INST_SERVER_WG_IPV6="$(get_item_str "${INST_SERVER_WG_IPV6}" "ip")"
+    # fi
     # printf "INST_SERVER_WG_IPV4=${_ip_}\n" >> "${file_config}"
-    debug "INST_SERVER_WG_NIC____: ${INST_SERVER_WG_NIC}"
+    INST_SERVER_WG_IPV6="$(get_item_str "${_ip_}" "ip")"
+    INST_SERVER_WG_IPV6_MASK="$(get_item_str "${_ip_}" "mask")"
+    debug "INST_SERVER_WG_IPV6_________: ${INST_SERVER_WG_IPV6}"
+    debug "INST_SERVER_WG_IPV6_MASK____: ${INST_SERVER_WG_IPV6_MASK}"
+    # INST_CLIENT_DNS
 
     case "$cmd" in
         "install")
@@ -2943,20 +2970,9 @@ main() {
             fi
             # заменить переменные соответсвующими значениями переданными через аргументы командной строки, если они есть
             # WIREGUARD SERVER IPv4/MASK
-            if [ -n "${ipv4}" ]; then
-                local _ip_="$(get_ip_mask_4 "${ipv4}")"
-                SERVER_WG_IPV4="$(get_item_str "${_ip_}" "ip")"
-                SERVER_WG_IPV4_MASK="$(get_item_str "${_ip_}" "mask")"
-            fi
-            # WIREGUARD SERVER IPv6/MASK
-            if [ -n "${ipv6}" ]; then
-                local _ip_="$(get_ip_mask_6 "${ipv6}")"
-                SERVER_WG_IPV6="$(get_item_str "${_ip_}" "ip")"
-                SERVER_WG_IPV6_MASK="$(get_item_str "${_ip_}" "mask")"
-            fi
             # MTU
 
-            # Нормализировать action
+            # Нормализировать action для команды client
             local _act="$(echo " ${ACTION_CLIENT} " | sed -En "s/.*( $action ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
             case "${_act}" in
                 a | add | new)
@@ -2998,6 +3014,8 @@ main() {
 main "$@"
 
 exit
+
+# shellcheck disable=SC2317
 
 # Параметры обфускации AmneziaWG. https://share.google/aimode/FGUQxhvGthzYoweKw
 # Разделение параметров: клиент против сервера
@@ -3086,3 +3104,14 @@ exit
 # Убедитесь, что значения S1–S4 и диапазоны H1–H4 в вашем серверном awg0.conf идентичны клиентским,
 # а S1 + 56 != S2. Если на сервере используется AmneziaWG 3.1 с HeaderProtectionKey,
 # этот ключ также необходимо скопировать в секцию [Interface] клиента, а значения S1–S4 сделать не меньше 12 байт.
+
+# общие, должны совпадать и на серевере и на клиенте
+NAME_PARAMS_OBFUSCATION_COMMON='S1 S2 S3 S4 H1 H2 H3 H4 HeaderProtectionKLey RandomTrailers'
+
+# клиентские, у каждого клиента могут быть разные, лучше даже должны быть разные у клиентов
+NAME_PARAMS_OBFUSCATION_CLIENT='Jc Jmin Jmax I1 I2 I3 I4 I5 ContentPaddingAddition DisableCookies'
+
+# сессионные, у каждой стороны (клиент-сервер) свои, и могут не совпадать между клиентами.
+# Если их не использовать, то используются стнадртные AWG константы
+NAME_PARAMS_OBFUSCATION_LOCAL='RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts'
+
