@@ -31,14 +31,17 @@
             "program": "${workspaceFolder}/wg-mgr.sh",
             //"args": ["prepare", "-c", "c1.conf", "--debug", "--ip4", "172.23.1.1/26", "-i", "wg5", "--ip6", "1:1/124"]
             //"args": ["prepare", "--debug", "-i", "wg5", "--ip6", "1:1/124"]
-            "args": ["prepare", "--debug", "-t", "OPT1=123;SSH_PORT1=234", "--config", ".wg-temp/dd01.home.lan/cfg.conf", "--wg-nic", "wg13", "--ip4", "172.25.25.254/24", "--dns", "1.1.1.1", "--wg-path", ".wg-temp/d01.home.lan", "--dry-run", "-t", "CLIENT_MTU=800"]        },
+            "args": ["prepare", "--debug", "-t", "OPT1=123;SSH_PORT1=234", "--config", ".wg-temp/d01.home.lan/cfg.conf",
+                     "--wg-nic", "wg13", "--ip4", "172.25.25.254/24", "--dns", "1.1.1.1", "--wg-path", ".wg-temp/d01.home.lan",
+                     "--dry-run", "-t", "CLIENT_MTU=800; AWG_JC=4", "-u"]
+        },
         {
             "type": "bashdb",
             "request": "launch",
             "name": "wg-mgr install",
             "cwd": "${workspaceFolder}",
             "program": "${workspaceFolder}/wg-mgr.sh",
-            "args": ["install", "-c", "c13.conf", "--debug", "--ip4", "172.25.25.254/24", "-i", "wg13", "-w", "./wg-temp", "-t", "SSH_PORT=222", "--service", "wg"]
+            "args": ["install", "-c", "c13.conf", "--debug", "-i", "wg13", "-w", "./wg-temp/d01.home.lan", "-t", "SSH_PORT=222", "--service", "wg"]
         },
         {
             "type": "bashdb",
