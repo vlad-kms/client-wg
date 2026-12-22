@@ -70,7 +70,12 @@
             //"args": ["test", "set_mode", "devops/1", "*.sh"]
             //"args": ["test", "debug", "a", "--debug", "--ip4", "19.19.19.111/29", "-c", ".wg-temp/dd01/cfg1.conf", "-i", "wg13", "-n", "clt7", "-k", "10", "--dry-run"]
             //"args": ["test", "exec_pipe_with_result", "'$1 $2'", "ls", "./"]
-            "args": ["test", "exec_pipe_with_result", "'[ -n \"$1\" ] && echo \"$1\" > /root/123-432' \"123\""]
+            //"args": ["test", "exec_pipe_with_result", "'[ -n \"$1\" ] && echo \"$1\" > /root/123-432' \"123\""]
+            "args": ["test", "_print_awg_params", "config", "-t", "AWG_S1=argS1;AWG_I1='argI1 i1 <sdfdsf>'"]
+            // "env": {
+            //     "AWG_S1": "arg_S1",
+            //     "AWG_I1": "arg_I1"
+            //}
         },
                               
         {
