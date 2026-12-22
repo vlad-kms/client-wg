@@ -42,15 +42,15 @@ RED="${DRED}"
 OS_RELEASE="/etc/os-release"
 ARR_CMD='install uninstall client prepare test'
 ARR_NAME_SERVICE='wg awg'
-AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES AWG_CONTENT_PADDING"
-# общие, должны совпадать и на серевере и на клиенте
-NAME_PARAMS_OBFUSCATION_COMMON='S1 S2 S3 S4 H1 H2 H3 H4 HeaderProtectionKey RandomTrailers'
-# клиентские, у каждого клиента могут быть разные, лучше даже должны быть разные у клиентов
-NAME_PARAMS_OBFUSCATION_CLIENT='Jc Jmin Jmax I1 I2 I3 I4 I5 ContentPaddingAddition DisableCookies'
-# сессионные, у каждой стороны (клиент-сервер) свои, и могут не совпадать между клиентами.
-# Если их не использовать, то используются стнадртные AWG константы
-NAME_PARAMS_OBFUSCATION_LOCAL='RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts'
-
+# AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES AWG_CONTENT_PADDING"
+# # общие, должны совпадать и на серевере и на клиенте
+# NAME_PARAMS_OBFUSCATION_COMMON='S1 S2 S3 S4 H1 H2 H3 H4 HeaderProtectionKey RandomTrailers'
+# # клиентские, у каждого клиента могут быть разные, лучше даже должны быть разные у клиентов
+# NAME_PARAMS_OBFUSCATION_CLIENT='Jc Jmin Jmax I1 I2 I3 I4 I5 ContentPaddingAddition DisableCookies'
+# # сессионные, у каждой стороны (клиент-сервер) свои, и могут не совпадать между клиентами.
+# # Если их не использовать, то используются стнадртные AWG константы
+# NAME_PARAMS_OBFUSCATION_LOCAL='RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts'
+# ALL_AWG_DIRECTIVES="${NAME_PARAMS_OBFUSCATION_COMMON} ${NAME_PARAMS_OBFUSCATION_CLIENT} ${NAME_PARAMS_OBFUSCATION_LOCAL}"
 
 ACTION_CLIENT='a add new d del delete list l count c'
 ACTION_CLIENT_ADD='a add new'
@@ -76,10 +76,19 @@ DEF_CLIENT_DNS=1.1.1.1,1.0.0.1
 DEF_ALLOWED_IPS=0.0.0.0/0,::/0
 # DEF_CLIENT_MTU=1220
 
+# Параметры обфускации для AWG
+# общие, должны совпадать и на серевере и на клиенте
+NAME_PARAMS_OBFUSCATION_COMMON='S1 S2 S3 S4 H1 H2 H3 H4 HeaderProtectionKey RandomTrailers'
+# клиентские, у каждого клиента могут быть разные, лучше даже должны быть разные у клиентов
+NAME_PARAMS_OBFUSCATION_CLIENT='Jc Jmin Jmax I1 I2 I3 I4 I5 ContentPaddingAddition DisableCookies'
+# сессионные, у каждой стороны (клиент-сервер) свои, и могут не совпадать между клиентами.
+# Если их не использовать, то используются стнадртные AWG константы
+NAME_PARAMS_OBFUSCATION_LOCAL='RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts'
+ALL_AWG_DIRECTIVES="${NAME_PARAMS_OBFUSCATION_COMMON} ${NAME_PARAMS_OBFUSCATION_CLIENT} ${NAME_PARAMS_OBFUSCATION_LOCAL}"
 # значения обфускации по умолчанию. Рабочий набор параметров (с маскировкой под QUIC)
-DEF_AWG_JC=5
-DEF_AWG_JMIN=64
-DEF_AWG_JMAX=512
+DEF_AWG_Jc=5
+DEF_AWG_Jmin=64
+DEF_AWG_Jmax=512
 DEF_AWG_S1=42
 DEF_AWG_S2=88
 DEF_AWG_S3=31
@@ -93,8 +102,15 @@ DEF_AWG_I2=''
 DEF_AWG_I3=''
 DEF_AWG_I4=''
 DEF_AWG_I5=''
-DEF_AWG_RANDOM_TRAILERS=on
-DEF_AWG_DISABLE_COOKIES=on
+DEF_AWG_HeaderProtectionKey=''
+DEF_AWG_RandomTrailers=on
+DEF_AWG_DisableCookies=on
+DEF_AWG_ContentPaddingAddition=''
+DEF_AWG_RekeyAfterTime=''
+DEF_AWG_RekeyTimeout=''
+DEF_AWG_RejectAfterTime=''
+DEF_AWG_KeepaliveTimeout=''
+DEF_AWG_MaxHandshakeAttempts=''
 
 HIDDEN_STR='<<...HIDDEN...>>'
 is_debug=0
@@ -115,6 +131,7 @@ ai4='((1?[0-9][0-9]?|2[0-4][0-9]|25[0-5])\.){3}(1?[0-9][0-9]?|2[0-4][0-9]|25[0-5
 # пересенные среды:
 #   $secret_after_equal - после первого знака '=' вывести строку замены HIDDEN_STR
 #   $pipe_str_hidden - переопределяет строку замены HIDDEN_STR
+#   $prefix_msg_line - префикс для каждой строки в сообщении
 msg() {
     [ $# -eq 0 ] && return
     local color_b="${msg_color:-$ORANGE}"
@@ -123,6 +140,9 @@ msg() {
     local name=""
     local value=""
     local s=''
+    if [ -n "${prefix_msg_line}" ]; then
+        prefix_msg_line="${prefix_msg_line}: "
+    fi
     for line in "$@"; do
         local str="$line"
         # обработать строку в зависимости от переменных среды
@@ -155,7 +175,8 @@ msg() {
                 str="$str_hid"
             fi
         fi
-        printf "${color_b}%s${NC}\n" "$str" >&2
+        # shellcheck disable=SC2154
+        printf "${color_b}%s${NC}\n" "${prefix_msg_line}${str}" >&2
     done
 }
 
@@ -168,12 +189,12 @@ debug() {
 
 # Вывод ошибок
 err() {
-    msg_color="${RED}" msg "$@"
+    msg_color="${RED}" prefix_msg_line="ERR::" msg "$@"
 }
 
 # Вывод ошибок
 warn() {
-    msg_color="${DCYAN}" msg "$@"
+    msg_color="${DCYAN}" prefix_msg_line="${prefix_msg_line:-WARN ::}" msg "$@"
 }
 
 show_help() {
@@ -383,7 +404,7 @@ exec_pipe() {
             rc=$?
         fi
     else
-        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${display_cmd}" >&2
+        prefix_msg_line='DRY_RUN ::' msg_color="${PURPLE}" msg "Выполнить команду: '${display_cmd}'"
     fi
     return $rc
 }
@@ -421,7 +442,7 @@ exec_pipe_with_result() {
             debug "${tmp_res}"
         fi
     else
-        printf "${PURPLE}Выполнить команду: '%s'${NC}\n" "${display_cmd}" >&2
+        prefix_msg_line='DRY_RUN ::' msg_color="${PURPLE}" msg "Выполнить команду: '${display_cmd}'"
     fi
     # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
     #     if [ -n "${is_debug}" ] && [ "${is_debug}" -ne "0" ] && [ "${pipe_verbose}" = "1" ]; then
@@ -542,7 +563,7 @@ get_value_hand_param(){
     debug "get_value_hand_param BEGIN ================================"
     # local ttt="$@"
     # debug "get_value_hand_param args: ${ttt}"
-    result=""
+    local result=""
     if [ -n "$1" ]; then
         local name="$1"
         debug "Подготовим переменную $name"
@@ -555,11 +576,7 @@ get_value_hand_param(){
         local _is_arg_set
         eval "_is_arg_set=\${ARG_${name}+x}"
         if [ -n "${_is_arg_set}" ]; then
-            local val
-            eval "val=\${ARG_${name}}"
-            if [ -n "$val" ]; then
-                result="$val"
-            fi
+            eval "result=\${ARG_${name}}"
         fi
         local esc_result
         esc_result="$(_escape_sq "${result}")"
@@ -1519,6 +1536,131 @@ check_get_ip_mask_6() {
     fi
 }
 
+# Выводит строки "Директива = Значение" для секции [Interface]
+# $1 -  режим:
+#           "server" (берем только AWG_<dir>)
+#       или "client" (учитываем переопределение через ARG_AWG_<dir>),
+#       или "config", для записи в --config файл параметров обфускации.
+#       аргумент $2 игнорируется, берется ALL_AWG_DIRECTIVES
+#       или 'params', для записи в --params файл параметров обфускации.
+#       аргумент $2 игнорируется, берется ALL_AWG_DIRECTIVES
+# $2..$N - список директив (например, $NAME_PARAMS_OBFUSCATION_COMMON)
+_print_awg_params() {
+    local _mode="$1"
+    case "${_mode}" in
+        server|client|config|params) ;;
+        *)
+            warn "Неверное значение параметра mode: '${_mode}'." "Параметры обфускации для протокола AmneziaWG не будут записаны."
+            printf '%s' "# Параметры обфускации для протокола AmneziaWG проигнорированы. Задан неверный режим(mode): ${_mode}"
+            return 1
+            ;;
+    esac
+    shift
+    if [ "${_mode}" = "config" ] || [ "${_mode}" = "params" ] || [ $# -eq 0 ]; then
+        set -f
+        # shellcheck disable=SC2086
+        set -- $ALL_AWG_DIRECTIVES
+        set +f
+    fi
+
+    local _dir _var _val _cur_val _def_val _inst_val _esc_val
+    for _dir in "$@"; do
+        _var="AWG_${_dir}"
+        eval "_cur_val=\${${_var}:-}"
+        case "${_mode}" in
+            "server")
+                _val="${_cur_val}"
+                if [ -n "${_val}" ]; then
+                    printf "%s = %s\n" "${_dir}" "${_val}"
+                fi
+                ;;
+            "client")
+                _val="$(get_item_str "$(get_value_hand_param "${_var}")" "${_var}")"
+                if str_in_strings "${_dir}" "${NAME_PARAMS_OBFUSCATION_COMMON}" >/dev/null; then
+                    if [ "${_val}" != "${_cur_val}" ]; then
+                        warn "Параметр '${_var}' должен совпадать с сервером. Переопределение для клиента проигнорировано."
+                    fi
+                    _val="${_cur_val}"
+                fi
+                if [ -n "${_val}" ]; then
+                    printf "%s = %s\n" "${_dir}" "${_val}"
+                fi
+                ;;
+            "config")
+                # Приоритет в порядке убывания:
+                #   1) аргумент --option "AWG_name=value";
+                #       если аргумент задан пустым (AWG_name=''),
+                #       он полностью очищает значение параметра обфускации
+                #   2) переменная DEF_name;
+                eval "_def_val=\${DEF_${_var}:-}"
+                if [ "${_var}" = "AWG_HeaderProtectionKey" ] && [ -z "${_def_val}" ]; then
+                    _def_val="@@GENKEY@@"
+                fi
+                _val="$(get_item_str "$(get_value_hand_param "${_var}" "${_def_val}")" "${_var}")"
+                if [ "${_val}" = "@@GENKEY@@" ]; then
+                    if command -v "${name_service}" >/dev/null 2>&1; then
+                        _val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
+                    else
+                        _val=""
+                    fi
+                fi
+                _esc_val="$(_escape_sq "${_val}")"
+                printf "INST_%s='%s'\n" "${_var}" "${_esc_val}"
+                ;;
+            "params")
+                # Приоритет в порядке убывания:
+                #   1) аргумент --option "AWG_name=value";
+                #       если аргумент задан пустым (AWG_name=''),
+                #       он полностью очищает значение параметра обфускации
+                #   2) переменная INCT_name;
+                #   3) переменная DEF_name;
+                eval "_def_val=\${DEF_${_var}:-}"
+                eval "_inst_val=\${INST_${_var}-\${_def_val}}"
+                if [ "${_var}" = "AWG_HeaderProtectionKey" ] && [ -z "${_inst_val}" ]; then
+                    _inst_val="@@GENKEY@@"
+                fi
+                _val="$(get_item_str "$(get_value_hand_param "${_var}" "${_inst_val}")" "${_var}")"
+                if [ "${_val}" = "@@GENKEY@@" ]; then
+                    if command -v "${name_service}" >/dev/null 2>&1; then
+                        _val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
+                    else
+                        _val=""
+                    fi
+                fi
+                _esc_val="$(_escape_sq "${_val}")"
+                printf "%s='%s'\n" "${_var}" "${_esc_val}"
+                ;;
+        esac
+    done
+    # local _dir _var _val _is_arg_set
+    # # shellcheck disable=SC2048
+    # for _dir in $*; do
+    #     _var="AWG_${_dir}"
+    #     eval "_val=\${${_var}:-}"
+    #     _arg_val="$(get_item_str "$(get_value_hand_param "${_var}")" "${_var}")"
+    #     # не даем переопределять COMMON параметры обфускации
+    #     if [ "${_mode}" = "client" ]; then
+    #         eval "_is_arg_set=\${ARG_${_var}+x}"
+    #         if [ -n "${_is_arg_set}" ]; then
+    #             # Если параметр входит в COMMON, предупреждаем и не даем сломать совместимость с сервером
+    #             if str_in_strings "${_dir}" "${NAME_PARAMS_OBFUSCATION_COMMON}" >/dev/null; then
+    #                 warn "Параметр '${_var}' должен совпадать с сервером. Переопределение для клиента проигнорировано."
+    #             else
+    #                 eval "_val=\${ARG_${_var}}"
+    #             fi
+    #         fi
+    #     fi
+    #     if [ "${_mode}" = "server" ] || [ "${_mode}" = "client" ]; then
+    #         if [ -n "${_val}" ]; then
+    #             printf "%s = %s\n" "${_dir}" "${_val}"
+    #         fi
+    #     else
+    #         printf "%s = %s\n" "${_dir}" "${_val}"
+    #     fi
+    # done
+    return 0
+}
+
 wg_prepare_file_config() {
     debug "wg_prepare_file_config BEGIN ========================"
     # публичный интерфейс сервера
@@ -1603,30 +1745,15 @@ wg_prepare_file_config() {
     fi
     # Параметры обфускации AWG (приоритет: 1) --option AWG_<NAME> -> 2) DEF_AWG_<NAME>)
     if [ "${name_service}" = "awg" ]; then
-        local _awg_var _arg_val _def_val _final_val _esc_val
-        for _awg_var in $AWG_PARAMS; do
-            if [ "${_awg_var}" != "AWG_HEADER_KEY" ]; then
-                _arg_val="$(get_item_str "$(get_value_hand_param "${_awg_var}")" "${_awg_var}")"
-                eval "_def_val=\${DEF_${_awg_var}}"
-                _final_val="${_arg_val:-${_def_val}}"
-            elif [ "${_awg_var}" = "AWG_HEADER_KEY" ]; then
-                _arg_val="$(get_item_str "$(get_value_hand_param "${_awg_var}")" "${_awg_var}")"
-                if [ -z "$_arg_val" ]; then
-                    _arg_val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "awg" "genkey")"
-                fi
-                _final_val="${_arg_val}"
-            fi  
-            _esc_val="$(_escape_sq "${_final_val}")"
-            s_config="$(printf "%s\n%s" "${s_config}" "INST_${_awg_var}='${_esc_val}'")"
-        done
+        s_config="$(printf "%s\n%s" "${s_config}" "$(_print_awg_params 'config')")"
     fi
-######
+    # shellcheck disable=SC2154
     printf "%s\n" "$s_config" > "${file_config}"
     pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_config}"
     # Вывод конфигурационного файда в режиме debug
     [ "$is_debug" -ne "0" ] && {
         cat "${file_config}" | while read -r line; do
-            if printf "%s" "${line}"  | grep -E -q 'INST_SERVER_PRIV_KEY|INST_SERVER_PUB_KEY|INST_AWG_HEADER_KEY'; then
+            if printf "%s" "${line}"  | grep -E -q 'SERVER_PRIV_KEY|SERVER_PUB_KEY|HeaderProtectionKey' >/dev/null 2>&1; then
                 # вывод параметров с секретом
                 secret_after_equal=1 debug "$line"
             else
@@ -1897,19 +2024,9 @@ wg_install() {
             printf "CLIENT_MTU='%s'\n" "$(_escape_sq "${_valid_inst_mtu}")"
         fi
         if [ "${name_service}" = "awg" ]; then
-            local _awg_var def_val _arg_val _esc_val _final_val
-            #for _awg_var in AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES; do
-            for _awg_var in $AWG_PARAMS; do
-                eval "_def_val=\${INST_${_awg_var}:-\${DEF_${_awg_var}}}"
-                _arg_val="$(get_item_str "$(get_value_hand_param "${_awg_var}")" "${_awg_var}")"
-                _final_val="${_arg_val:-${_def_val}}"
-                if [ "${_awg_var}" = "AWG_HEADER_KEY" ] && [ -z "${_final_val}" ] && command -v "${name_service}" >/dev/null 2>&1; then
-                    _final_val="$(pipe_secret=1 pipe_secret_result=1 exec_pipe_with_result '$1 genkey' "${name_service}")"
-                fi
-                _esc_val="$(_escape_sq "${_final_val}")"
-                printf "%s=%s\n" "${_awg_var}" "'${_esc_val}'"
-            done
+            printf "%s" "$(_print_awg_params 'params')"
         fi
+        printf "\n"
     } > "${file_params}"
     # shellcheck source=/dev/null
     . "${file_params}"
@@ -1917,7 +2034,7 @@ wg_install() {
     # Вывод установочного файда в режиме debug
     [ "$is_debug" -ne "0" ] && {
         cat "${file_params}" | while read -r line; do
-            if printf "%s" "${line}"  | grep -E -q 'SERVER_PRIV_KEY|SERVER_PUB_KEY|AWG_HEADER_KEY'; then
+            if printf "%s" "${line}"  | grep -E -q 'SERVER_PRIV_KEY|SERVER_PUB_KEY|AWG_HeaderProtectionKey' >/dev/null 2>&1; then
                 # вывод парметров с секретом
                 secret_after_equal=1 debug "$line"
             else
@@ -1952,26 +2069,31 @@ wg_install() {
             printf "MTU = %s\n" "${_valid_inst_mtu}"
         fi
         if [ "${name_service}" = "awg" ]; then
-            [ -n "${AWG_JC}" ] && printf "Jc = %s\n" "${AWG_JC}"
-            [ -n "${AWG_JMIN}" ] && printf "Jmin = %s\n" "${AWG_JMIN}"
-            [ -n "${AWG_JMAX}" ] && printf "Jmax = %s\n" "${AWG_JMAX}"
-            [ -n "${AWG_S1}" ] && printf "S1 = %s\n" "${AWG_S1}"
-            [ -n "${AWG_S2}" ] && printf "S2 = %s\n" "${AWG_S2}"
-            [ -n "${AWG_S3}" ] && printf "S3 = %s\n" "${AWG_S3}"
-            [ -n "${AWG_S4}" ] && printf "S4 = %s\n" "${AWG_S4}"
-            [ -n "${AWG_H1}" ] && printf "H1 = %s\n" "${AWG_H1}"
-            [ -n "${AWG_H2}" ] && printf "H2 = %s\n" "${AWG_H2}"
-            [ -n "${AWG_H3}" ] && printf "H3 = %s\n" "${AWG_H3}"
-            [ -n "${AWG_H4}" ] && printf "H4 = %s\n" "${AWG_H4}"
-            [ -n "${AWG_I1}" ] && printf "I1 = %s\n" "${AWG_I1}"
-            [ -n "${AWG_I2}" ] && printf "I2 = %s\n" "${AWG_I2}"
-            [ -n "${AWG_I3}" ] && printf "I3 = %s\n" "${AWG_I3}"
-            [ -n "${AWG_I4}" ] && printf "I4 = %s\n" "${AWG_I4}"
-            [ -n "${AWG_I5}" ] && printf "I5 = %s\n" "${AWG_I5}"
-            [ -n "${AWG_HEADER_KEY}" ] && printf "HeaderProtectionKey = %s\n" "${AWG_HEADER_KEY}"
-            [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RANDOM_TRAILERS}"
-            [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
-            [ -n "${AWG_CONTENT_PADDING}" ] && printf "ContentPaddingAddition = %s\n" "${AWG_CONTENT_PADDING}"
+            # printf "#####\n"
+            # [ -n "${AWG_JC}" ] && printf "Jc = %s\n" "${AWG_JC}"
+            # [ -n "${AWG_JMIN}" ] && printf "Jmin = %s\n" "${AWG_JMIN}"
+            # [ -n "${AWG_JMAX}" ] && printf "Jmax = %s\n" "${AWG_JMAX}"
+            # [ -n "${AWG_S1}" ] && printf "S1 = %s\n" "${AWG_S1}"
+            # [ -n "${AWG_S2}" ] && printf "S2 = %s\n" "${AWG_S2}"
+            # [ -n "${AWG_S3}" ] && printf "S3 = %s\n" "${AWG_S3}"
+            # [ -n "${AWG_S4}" ] && printf "S4 = %s\n" "${AWG_S4}"
+            # [ -n "${AWG_H1}" ] && printf "H1 = %s\n" "${AWG_H1}"
+            # [ -n "${AWG_H2}" ] && printf "H2 = %s\n" "${AWG_H2}"
+            # [ -n "${AWG_H3}" ] && printf "H3 = %s\n" "${AWG_H3}"
+            # [ -n "${AWG_H4}" ] && printf "H4 = %s\n" "${AWG_H4}"
+            # [ -n "${AWG_I1}" ] && printf "I1 = %s\n" "${AWG_I1}"
+            # [ -n "${AWG_I2}" ] && printf "I2 = %s\n" "${AWG_I2}"
+            # [ -n "${AWG_I3}" ] && printf "I3 = %s\n" "${AWG_I3}"
+            # [ -n "${AWG_I4}" ] && printf "I4 = %s\n" "${AWG_I4}"
+            # [ -n "${AWG_I5}" ] && printf "I5 = %s\n" "${AWG_I5}"
+            # [ -n "${AWG_HEADER_KEY}" ] && printf "HeaderProtectionKey = %s\n" "${AWG_HeaderProtectionKey}"
+            # [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RandomTrailers}"
+            # [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DisableCookies}"
+            # [ -n "${AWG_CONTENT_PADDING}" ] && printf "ContentPaddingAddition = %s\n" "${AWG_ContentPaddingAddition}"
+            # #
+            # printf "#####\n"
+            # shellcheck disable=SC2086
+            printf "%s\n" "$(_print_awg_params 'server' ${NAME_PARAMS_OBFUSCATION_COMMON} Jc Jmin Jmax ContentPaddingAddition DisableCookies ${NAME_PARAMS_OBFUSCATION_LOCAL})"
         fi
     } >> "${FILE_CONF_WG}"
     # права на файл конфигурации
@@ -2452,26 +2574,8 @@ client_action() {
                 printf "%s\n" "${str_mtu}"
             fi
             if [ "${name_service}" = "awg" ]; then
-                [ -n "${AWG_JC}" ] && printf "Jc = %s\n" "${AWG_JC}"
-                [ -n "${AWG_JMIN}" ] && printf "Jmin = %s\n" "${AWG_JMIN}"
-                [ -n "${AWG_JMAX}" ] && printf "Jmax = %s\n" "${AWG_JMAX}"
-                [ -n "${AWG_S1}" ] && printf "S1 = %s\n" "${AWG_S1}"
-                [ -n "${AWG_S2}" ] && printf "S2 = %s\n" "${AWG_S2}"
-                [ -n "${AWG_S3}" ] && printf "S3 = %s\n" "${AWG_S3}"
-                [ -n "${AWG_S4}" ] && printf "S4 = %s\n" "${AWG_S4}"
-                [ -n "${AWG_H1}" ] && printf "H1 = %s\n" "${AWG_H1}"
-                [ -n "${AWG_H2}" ] && printf "H2 = %s\n" "${AWG_H2}"
-                [ -n "${AWG_H3}" ] && printf "H3 = %s\n" "${AWG_H3}"
-                [ -n "${AWG_H4}" ] && printf "H4 = %s\n" "${AWG_H4}"
-                [ -n "${AWG_I1}" ] && printf "I1 = %s\n" "${AWG_I1}"
-                [ -n "${AWG_I2}" ] && printf "I2 = %s\n" "${AWG_I2}"
-                [ -n "${AWG_I3}" ] && printf "I3 = %s\n" "${AWG_I3}"
-                [ -n "${AWG_I4}" ] && printf "I4 = %s\n" "${AWG_I4}"
-                [ -n "${AWG_I5}" ] && printf "I5 = %s\n" "${AWG_I5}"
-                [ -n "${AWG_HEADER_KEY}" ] && printf "HeaderProtectionKey = %s\n" "${AWG_HEADER_KEY}"
-                [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RANDOM_TRAILERS}"
-                [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DISABLE_COOKIES}"
-                [ -n "${AWG_CONTENT_PADDING}" ] && printf "ContentPaddingAddition = %s\n" "${AWG_CONTENT_PADDING}"
+                # shellcheck disable=SC2086
+                printf "%s\n" "$(_print_awg_params 'client' ${NAME_PARAMS_OBFUSCATION_COMMON} ${NAME_PARAMS_OBFUSCATION_CLIENT} ${NAME_PARAMS_OBFUSCATION_LOCAL})"
             fi
             printf "\n"
             printf "[Peer]\n"
@@ -2571,7 +2675,7 @@ _test_(){
     shift
     case "$(LC_ALL=C type "$_test_cmd" 2>/dev/null)" in
         *"function"* | *функция*)
-            is_debug=1
+            # is_debug=1
             debug "test: $_test_cmd $*"
             "$_test_cmd" "$@"
             return $?
@@ -2601,10 +2705,6 @@ main() {
         local cmd="$1"
         shift
     fi
-    if [ "${cmd}" = "test" ]; then
-        _test_ "$@"
-        return $?
-    fi
     # Проверить на допустимость команды, она должна быть одной из списка ARR_CMD
     local l_cmd="$(echo " ${ARR_CMD} " | sed -En "s/.*( $cmd ).*/\1/p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
     if [ -z "${l_cmd}" ]; then
@@ -2622,6 +2722,7 @@ main() {
     local nic_name_arg=""
     local _a_name_service=""
     local _a_option=""
+    local arg2test=""
     while [ ${#} -gt 0 ]; do
         case "${1}" in
             -c | --config)
@@ -2727,12 +2828,24 @@ main() {
                 shift
             ;;
             *)
-                err "Неверный параметр: ${1}"
-                return 1
+                if [ ! "$cmd" = "test" ]; then
+                    err "Неверный параметр: ${1}"
+                    return 1
+                else
+                    arg2test="$(printf '%s %s' "${arg2test}" "${1}")";
+                fi
             ;;
         esac
         shift 1
     done
+
+    # Тестирование
+    #shellcheck disable=2086
+    if [ "${cmd}" = "test" ]; then
+        _test_ $arg2test
+        return $?
+    fi
+
     # Установить пакеты, требующиеся для работы скрипта, отладочных сообщений нет совсем
     # установятся они до инициализации аргументов
     debug "Инициализация...\n"
@@ -3017,7 +3130,8 @@ exit
 
 # shellcheck disable=SC2317
 
-# Параметры обфускации AmneziaWG. https://share.google/aimode/FGUQxhvGthzYoweKw
+# Параметры обфускации AmneziaWG.   https://share.google/aimode/FGUQxhvGthzYoweKw
+#                                   https://share.google/aimode/G9C45ndNJimMExDTr
 # Разделение параметров: клиент против сервера
 #
 # Согласно спецификации AmneziaWG Wiki, принимающая сторона опознает входящие пакеты по длине (S1–S4) и диапазону заголовка (H1–H4),
