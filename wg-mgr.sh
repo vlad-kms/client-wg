@@ -9,7 +9,6 @@
 
 # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
 # TODO Сделать, чтобы аргументы можно было передавать и <argname> <valname>, и <argname>=<valname>
-# TODO разобраться с обфускацией, см. после exit в конце файла
 # TODO пересмотреть функции check ip, get ip что-то не нравится, можно улучшить
 
 # shellcheck disable=SC2034
@@ -42,15 +41,6 @@ RED="${DRED}"
 OS_RELEASE="/etc/os-release"
 ARR_CMD='install uninstall client prepare test'
 ARR_NAME_SERVICE='wg awg'
-# AWG_PARAMS="AWG_JC AWG_JMIN AWG_JMAX AWG_S1 AWG_S2 AWG_S3 AWG_S4 AWG_H1 AWG_H2 AWG_H3 AWG_H4 AWG_I1 AWG_I2 AWG_I3 AWG_I4 AWG_I5 AWG_HEADER_KEY AWG_RANDOM_TRAILERS AWG_DISABLE_COOKIES AWG_CONTENT_PADDING"
-# # общие, должны совпадать и на серевере и на клиенте
-# NAME_PARAMS_OBFUSCATION_COMMON='S1 S2 S3 S4 H1 H2 H3 H4 HeaderProtectionKey RandomTrailers'
-# # клиентские, у каждого клиента могут быть разные, лучше даже должны быть разные у клиентов
-# NAME_PARAMS_OBFUSCATION_CLIENT='Jc Jmin Jmax I1 I2 I3 I4 I5 ContentPaddingAddition DisableCookies'
-# # сессионные, у каждой стороны (клиент-сервер) свои, и могут не совпадать между клиентами.
-# # Если их не использовать, то используются стнадртные AWG константы
-# NAME_PARAMS_OBFUSCATION_LOCAL='RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts'
-# ALL_AWG_DIRECTIVES="${NAME_PARAMS_OBFUSCATION_COMMON} ${NAME_PARAMS_OBFUSCATION_CLIENT} ${NAME_PARAMS_OBFUSCATION_LOCAL}"
 
 ACTION_CLIENT='a add new d del delete list l count c'
 ACTION_CLIENT_ADD='a add new'
@@ -76,7 +66,8 @@ DEF_CLIENT_DNS=1.1.1.1,1.0.0.1
 DEF_ALLOWED_IPS=0.0.0.0/0,::/0
 # DEF_CLIENT_MTU=1220
 
-# Параметры обфускации для AWG
+# Параметры обфускации AmneziaWG.   https://share.google/aimode/FGUQxhvGthzYoweKw
+#                                   https://share.google/aimode/G9C45ndNJimMExDTr
 # общие, должны совпадать и на серевере и на клиенте
 NAME_PARAMS_OBFUSCATION_COMMON='S1 S2 S3 S4 H1 H2 H3 H4 HeaderProtectionKey RandomTrailers'
 # клиентские, у каждого клиента могут быть разные, лучше даже должны быть разные у клиентов
@@ -1084,8 +1075,6 @@ check_virt() {
 # Убрать м слева, и справа в строке $1 символы $2
 # $2 по-умолчанию символьные пробелы \s (пробелы, табы, перевод строки)
 _trim() {
-    # debug "_trim BEGIN =========================="
-    # debug "ARGS: ${1} ; ${2}"
     local char="$2"
     if [ -z "${char}" ]; then
         local char='\s'
@@ -1094,18 +1083,14 @@ _trim() {
     elif [ "${char}" = '.' ]; then
         local char='\.'
     fi
-    # debug "char: ${char}"
     local res="$(echo "${1}" | sed -E "s/^$char*//; s/$char*$//")"
     printf "%s" "${res}"
-    # debug "_trim END ;;; res: ${res} ============================"
 }
 
 # LEFT TRIM
 # Убрать слева в строке $1 символы $2
 # $2 по-умолчанию символьные пробелы \s (пробелы, табы, перевод строки)
 _ltrim() {
-    # debug "_ltrim BEGIN =========================="
-    # debug "ARGS: ${1} ; ${2}"
     local char="$2"
     if [ -z "${char}" ]; then
         local char='\s'
@@ -1114,18 +1099,14 @@ _ltrim() {
     elif [ "${char}" = '.' ]; then
         local char='\.'
     fi
-    # debug "char: ${char}"
     local res="$(echo "${1}" | sed -E "s/^$char*//")"
     printf "%s" "${res}"
-    # debug "_ltrim END ;;; res: ${res} ============================"
 }
 
 # RIGHT TRIM
 # Убрать справа в строке $1 символы $2
 # $2 по-умолчанию символьные пробелы \s (пробелы, табы, перевод строки)
 _rtrim() {
-    # debug "_rtrim BEGIN =========================="
-    # debug "ARGS: ${1} ; ${2}"
     local char="$2"
     if [ -z "${char}" ]; then
         local char='\s'
@@ -1134,10 +1115,8 @@ _rtrim() {
     elif [ "${char}" = '.' ]; then
         local char='\.'
     fi
-    # debug "char: ${char}"
     local res="$(echo "${1}" | sed -E "s/$char*$//")"
     printf "%s" "${res}"
-    # debug "_rtrim END ;;; res: ${res} ============================"
 }
 
 # Если путь не начинается / (т.е. не абсолютный), или не начинается с ./ ил с ../
@@ -1632,32 +1611,6 @@ _print_awg_params() {
                 ;;
         esac
     done
-    # local _dir _var _val _is_arg_set
-    # # shellcheck disable=SC2048
-    # for _dir in $*; do
-    #     _var="AWG_${_dir}"
-    #     eval "_val=\${${_var}:-}"
-    #     _arg_val="$(get_item_str "$(get_value_hand_param "${_var}")" "${_var}")"
-    #     # не даем переопределять COMMON параметры обфускации
-    #     if [ "${_mode}" = "client" ]; then
-    #         eval "_is_arg_set=\${ARG_${_var}+x}"
-    #         if [ -n "${_is_arg_set}" ]; then
-    #             # Если параметр входит в COMMON, предупреждаем и не даем сломать совместимость с сервером
-    #             if str_in_strings "${_dir}" "${NAME_PARAMS_OBFUSCATION_COMMON}" >/dev/null; then
-    #                 warn "Параметр '${_var}' должен совпадать с сервером. Переопределение для клиента проигнорировано."
-    #             else
-    #                 eval "_val=\${ARG_${_var}}"
-    #             fi
-    #         fi
-    #     fi
-    #     if [ "${_mode}" = "server" ] || [ "${_mode}" = "client" ]; then
-    #         if [ -n "${_val}" ]; then
-    #             printf "%s = %s\n" "${_dir}" "${_val}"
-    #         fi
-    #     else
-    #         printf "%s = %s\n" "${_dir}" "${_val}"
-    #     fi
-    # done
     return 0
 }
 
@@ -2070,41 +2023,14 @@ wg_install() {
         fi
         if [ "${name_service}" = "awg" ]; then
             # printf "#####\n"
-            # [ -n "${AWG_JC}" ] && printf "Jc = %s\n" "${AWG_JC}"
-            # [ -n "${AWG_JMIN}" ] && printf "Jmin = %s\n" "${AWG_JMIN}"
-            # [ -n "${AWG_JMAX}" ] && printf "Jmax = %s\n" "${AWG_JMAX}"
-            # [ -n "${AWG_S1}" ] && printf "S1 = %s\n" "${AWG_S1}"
-            # [ -n "${AWG_S2}" ] && printf "S2 = %s\n" "${AWG_S2}"
-            # [ -n "${AWG_S3}" ] && printf "S3 = %s\n" "${AWG_S3}"
-            # [ -n "${AWG_S4}" ] && printf "S4 = %s\n" "${AWG_S4}"
-            # [ -n "${AWG_H1}" ] && printf "H1 = %s\n" "${AWG_H1}"
-            # [ -n "${AWG_H2}" ] && printf "H2 = %s\n" "${AWG_H2}"
-            # [ -n "${AWG_H3}" ] && printf "H3 = %s\n" "${AWG_H3}"
-            # [ -n "${AWG_H4}" ] && printf "H4 = %s\n" "${AWG_H4}"
-            # [ -n "${AWG_I1}" ] && printf "I1 = %s\n" "${AWG_I1}"
-            # [ -n "${AWG_I2}" ] && printf "I2 = %s\n" "${AWG_I2}"
-            # [ -n "${AWG_I3}" ] && printf "I3 = %s\n" "${AWG_I3}"
-            # [ -n "${AWG_I4}" ] && printf "I4 = %s\n" "${AWG_I4}"
-            # [ -n "${AWG_I5}" ] && printf "I5 = %s\n" "${AWG_I5}"
-            # [ -n "${AWG_HEADER_KEY}" ] && printf "HeaderProtectionKey = %s\n" "${AWG_HeaderProtectionKey}"
-            # [ -n "${AWG_RANDOM_TRAILERS}" ] && printf "RandomTrailers = %s\n" "${AWG_RandomTrailers}"
-            # [ -n "${AWG_DISABLE_COOKIES}" ] && printf "DisableCookies = %s\n" "${AWG_DisableCookies}"
-            # [ -n "${AWG_CONTENT_PADDING}" ] && printf "ContentPaddingAddition = %s\n" "${AWG_ContentPaddingAddition}"
-            # #
-            # printf "#####\n"
             # shellcheck disable=SC2086
             printf "%s\n" "$(_print_awg_params 'server' ${NAME_PARAMS_OBFUSCATION_COMMON} Jc Jmin Jmax ContentPaddingAddition DisableCookies ${NAME_PARAMS_OBFUSCATION_LOCAL})"
         fi
     } >> "${FILE_CONF_WG}"
     # права на файл конфигурации
-    # chmod 0700 "${path_wg}" > /dev/null 2>&1
-    # chmod 0600 "${FILE_CONF_WG}" > /dev/null 2>&1
-    # chmod 0600 "${file_params}" > /dev/null 2>&1
     pipe_verbose=1 exec_pipe 'chmod 0700 "$1"' "${path_wg}"
     pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${FILE_CONF_WG}"
     pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_params}"
-
-    
 
     #Запуск сервиса Wireguard(AmneziasWG)
     # имя сервиса
@@ -2870,36 +2796,33 @@ main() {
         . "${file_args}"
     fi
 
-    # Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
-    # file_config
-    ###file_config="$(_add_current_dot "${file_config:-"$VARS_FOR_INSTALL"}")"
-    ###mkdir -p "$(dirname "${file_config}")" > /dev/null
-    # если путь относительный — резолвим от текущей директории запуска скрипта
-    _a_file_config="$(realpath -m "$(_add_current_dot "${_a_file_config:-${file_config:-$VARS_FOR_INSTALL}}")")"
-    # если надо, чтобы относительный --config клеился к _a_path_wg, как params.conf, тогда используй
-    # temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_config:-${file_config:-$VARS_FOR_INSTALL}}")")"
-    # _a_file_config="$(realpath -m "${temp_path}")"
-    # name_service
-    _a_name_service="${_a_name_service:-${name_service:-wg}}"
-    # path_wg
+    ### Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
+    ### path_wg
     local _def_path_wg="/etc/wireguard"
     [ "${_a_name_service}" = "awg" ] && _def_path_wg="/etc/amnezia/amneziawg"
-    local _a_path_wg="$(_add_current_dot "${_a_path_wg:-${path_wg:-${_def_path_wg}}}")"
-    # file_params
-    local temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_params:-${file_params:-$VARS_PARAMS}}")")"
+    local _a_path_wg="$(realpath -m "$(_add_current_dot "${_a_path_wg:-${path_wg:-${_def_path_wg}}}")")"
+    set_var path_wg "${path_wg}" "${_a_path_wg}"
+    ### file_config
+    # 1-й вариант если путь относительный — резолвим от текущей директории запуска скрипта
+    # _a_file_config="$(realpath -m "$(_add_current_dot "${_a_file_config:-${file_config:-$VARS_FOR_INSTALL}}")")"
+    # 2-й вариант, относительный --config клеится к path_wg, как params.conf
+    temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_file_config:-${file_config:-$VARS_FOR_INSTALL}}")")"
+    _a_file_config="$(realpath -m "${temp_path}")"
+    ### name_service
+    _a_name_service="${_a_name_service:-${name_service:-wg}}"
+    ### file_params
+    local temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_file_params:-${file_params:-$VARS_PARAMS}}")")"
     local _a_file_params="$(realpath -m "${temp_path}")"
-    # file_hand_params
-    temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_file_hand_params:-${file_hand_params:-${def_file_hand_params}}}")")"
+    ### file_hand_params
+    temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_file_hand_params:-${file_hand_params:-${def_file_hand_params}}}")")"
     local _a_file_hand_params="$(realpath -m "${temp_path}")"
-    # path_out
-    # local temp_path="$(_join_path "${_a_path_wg}" ".clients")"
-    temp_path="$(_join_path "${_a_path_wg}" "$(_add_current_dot "${_a_path_out:-${path_out:-${def_path_out}}}")")"
+    ### path_out
+    temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_path_out:-${path_out:-${def_path_out}}}")")"
     local _a_path_out="$(realpath -m "$(_add_current_dot "${_a_path_out:-${temp_path}}")")"
     local _a_file_rules_firewall="$(_add_current_dot "${_a_file_rules_firewall:-./iptables/default-iptables.rules}")"
     set_var keepalive "0" "${keepalive}"
     set_var file_config "${file_config}" "${_a_file_config}"
     set_var name_service "${name_service}" "${_a_name_service}"
-    set_var path_wg "${path_wg}" "${_a_path_wg}"
     set_var file_params "${file_params}" "${_a_file_params}"
     set_var file_hand_params "${file_hand_params}" "${_a_file_hand_params}"
     set_var path_out "${path_out}" "${_a_path_out}"
@@ -2977,15 +2900,6 @@ main() {
     debug "keepalive___________: ${keepalive}"
     debug "name_service________: ${name_service}"
 
-# export
-#     SSH_PORT=22
-#     echo "SSH_PORT: $SSH_PORT"
-#     SSH_PORT="$(get_value_hand_param SSH_PORT)"
-#     echo "SSH_PORT: $SSH_PORT"
-#     SSH_PORT="$(get_value_hand_param "SSH_PORT" "444")"
-#     echo "SSH_PORT: $SSH_PORT"
-# exit
-
     # создать каталоги
     local path_file_params="$(dirname "${file_params}")"
     local path_file_config="$(dirname "${file_config}")"
@@ -2998,12 +2912,10 @@ main() {
     chown -R root:root "${path_wg}" > /dev/null
     chown -R root:root "${path_out}" > /dev/null
     chown -R root:root "${path_file_params}" > /dev/null
-    # chown -R root:root "${path_file_config}" > /dev/null
     # установить права на созданные каталоги, их подкаталоги и файлы
     set_mode "${path_wg}"
     set_mode "${path_out}"
     set_mode "${path_file_params}"
-    # set_mode "${path_file_config}"
 
     # проверить наличие файла с конфигурацией для установки WG
     if check_file_exists 0 "${file_config}"; then
@@ -3019,15 +2931,6 @@ main() {
     # INST_SERVER_WG_IPV4/INST_SERVER_WG_IPV4_MASK
     # WIREGUARD SERVER IPv4/MASK
     local _ip_="$(get_ip_mask_4 "${ipv4:-${INST_SERVER_WG_IPV4}}")"
-    # if [ -n "${ipv4}" ]; then
-    #     _ip_="$(get_ip_mask_4 "${ipv4}")"
-    #     INST_SERVER_WG_IPV4="$(get_item_str "${_ip_}" "ip")"
-    #     INST_SERVER_WG_IPV4_MASK="$(get_item_str "${_ip_}" "mask")"
-    # else
-    #     _ip_="$(get_ip_mask_4 "${INST_SERVER_WG_IPV4}")"
-    #     INST_SERVER_WG_IPV4_MASK="$(get_item_str "${INST_SERVER_WG_IPV4}" "mask")"
-    #     INST_SERVER_WG_IPV4="$(get_item_str "${INST_SERVER_WG_IPV4}" "ip")"
-    # fi
     INST_SERVER_WG_IPV4="$(get_item_str "${_ip_}" "ip")"
     INST_SERVER_WG_IPV4_MASK="$(get_item_str "${_ip_}" "mask")"
     debug "INST_SERVER_WG_IPV4_________: ${INST_SERVER_WG_IPV4}"
@@ -3035,15 +2938,6 @@ main() {
     # INST_SERVER_WG_IPV6/INST_SERVER_WG_IPV6_MASK
     # WIREGUARD SERVER IPv6/MASK
     local _ip_="$(get_ip_mask_6 "${ipv6:-${INST_SERVER_WG_IPV6}}")"
-    # if [ -n "${ipv6}" ]; then
-    #     local _ip_="$(get_ip_mask_6 "${ipv6}")"
-    #     INST_SERVER_WG_IPV6="$(get_item_str "${_ip_}" "ip")"
-    #     INST_SERVER_WG_IPV6_MASK="$(get_item_str "${_ip_}" "mask")"
-    # else
-    #     INST_SERVER_WG_IPV6_MASK="$(get_item_str "${INST_SERVER_WG_IPV6}" "mask")"
-    #     INST_SERVER_WG_IPV6="$(get_item_str "${INST_SERVER_WG_IPV6}" "ip")"
-    # fi
-    # printf "INST_SERVER_WG_IPV4=${_ip_}\n" >> "${file_config}"
     INST_SERVER_WG_IPV6="$(get_item_str "${_ip_}" "ip")"
     INST_SERVER_WG_IPV6_MASK="$(get_item_str "${_ip_}" "mask")"
     debug "INST_SERVER_WG_IPV6_________: ${INST_SERVER_WG_IPV6}"
@@ -3127,105 +3021,3 @@ main() {
 main "$@"
 
 exit
-
-# shellcheck disable=SC2317
-
-# Параметры обфускации AmneziaWG.   https://share.google/aimode/FGUQxhvGthzYoweKw
-#                                   https://share.google/aimode/G9C45ndNJimMExDTr
-# Разделение параметров: клиент против сервера
-#
-# Согласно спецификации AmneziaWG Wiki, принимающая сторона опознает входящие пакеты по длине (S1–S4) и диапазону заголовка (H1–H4),
-# а лишние пакеты до хендшейка просто молча отбрасывает.
-# Группа	Параметры	Где задаются и правила настройки
-# Только на клиенте
-#	I1 – I5	Прописываются только в конфиге инициатора (клиента).
-#           На сервере не нужны (сервер примет их как неизвестные пакеты и проигнорирует перед настоящим Handshake Initiation).
-# Локальные (могут отличаться)
-#	Jc, Jmin, Jmax, ContentPaddingAddition, RandomTrailers, DisableCookies	Настраиваются индивидуально для каждой стороны.
-#           При использовании I1–I5 на клиенте Jc обычно ставят в 0 или 1–2, чтобы DPI сначала увидел сигнатуру I1, а не случайный мусор.
-# Обязаны совпадать 1-в-1
-#   S1, S2, S3, S4, H1, H2, H3, H4, HeaderProtectionKey	Должны быть абсолютно идентичны на клиенте и на сервере
-#           (с учетом совместимости версий: диапазоны H1–H4 и S3–S4 требуют версию 2.0+, HeaderProtectionKey — 3.0+).
-
-#########
-# Полный конфиг клиента: мимикрия под QUIC (порт 443)
-#
-# [Interface]
-# PrivateKey = <ПРИВАТНЫЙ_КЛЮЧ_КЛИЕНТА>
-# Address = 10.8.1.2/32
-# DNS = 1.1.1.1, 1.0.0.1
-# MTU = 1280
-
-# # Локальные параметры клиента (отвечают за генерацию приманок)
-# Jc = 0
-# Jmin = 40
-# Jmax = 70
-# I1 = <b>0xc00000000108</b><r 8><b>0x08</b><r 8><b>0x004400</b><r 1180>
-# I2 = <b>0xd00000000108</b><r 8><b>0x08</b><r 8><r 320>
-# I3 = <b>0xe00000000108</b><r 8><b>0x08</b><r 8><r 640>
-
-# # Общие параметры (должны строго совпадать с конфигом сервера)
-# S1 = 64
-# S2 = 112
-# S3 = 32
-# S4 = 16
-# H1 = 104857600-104859000
-# H2 = 209715200-209718000
-# H3 = 314572800-314575000
-# H4 = 419430400-419435000
-
-# [Peer]
-# PublicKey = <ПУБЛИЧНЫЙ_КЛЮЧ_СЕРВЕРА>
-# PresharedKey = <PRESHARED_КЛЮЧ_ЕСЛИ_ИСПОЛЬЗУЕТСЯ>
-# Endpoint = <IP_ВАШЕГО_СЕРВЕРА>:443
-# AllowedIPs = 0.0.0.0/0, ::/0
-# PersistentKeepalive = 25
-
-#########
-# Полный конфиг клиента: мимикрия под DNS (порт 53)
-#
-# [Interface]
-# PrivateKey = <ПРИВАТНЫЙ_КЛЮЧ_КЛИЕНТА>
-# Address = 10.8.1.2/32
-# DNS = 1.1.1.1, 1.0.0.1
-# MTU = 1280
-
-# # Локальные параметры клиента (мимикрия под DNS-запросы)
-# Jc = 0
-# Jmin = 40
-# Jmax = 70
-# I1 = <r 2><b>0x010000010000000000000377777706676f6f676c6503636f6d0000010001</b>
-# I2 = <r 2><b>0x010000010000000000000a636c6f7564666c61726503636f6d00001c0001</b>
-
-# # Общие параметры (должны строго совпадать с конфигом сервера)
-# S1 = 64
-# S2 = 112
-# S3 = 32
-# S4 = 16
-# H1 = 104857600-104859000
-# H2 = 209715200-209718000
-# H3 = 314572800-314575000
-# H4 = 419430400-419435000
-
-# [Peer]
-# PublicKey = <ПУБЛИЧНЫЙ_КЛЮЧ_СЕРВЕРА>
-# PresharedKey = <PRESHARED_КЛЮЧ_ЕСЛИ_ИСПОЛЬЗУЕТСЯ>
-# Endpoint = <IP_ВАШЕГО_СЕРВЕРА>:53
-# AllowedIPs = 0.0.0.0/0, ::/0
-# PersistentKeepalive = 25
-
-# Примечание по серверной части:
-# Убедитесь, что значения S1–S4 и диапазоны H1–H4 в вашем серверном awg0.conf идентичны клиентским,
-# а S1 + 56 != S2. Если на сервере используется AmneziaWG 3.1 с HeaderProtectionKey,
-# этот ключ также необходимо скопировать в секцию [Interface] клиента, а значения S1–S4 сделать не меньше 12 байт.
-
-# общие, должны совпадать и на серевере и на клиенте
-NAME_PARAMS_OBFUSCATION_COMMON='S1 S2 S3 S4 H1 H2 H3 H4 HeaderProtectionKLey RandomTrailers'
-
-# клиентские, у каждого клиента могут быть разные, лучше даже должны быть разные у клиентов
-NAME_PARAMS_OBFUSCATION_CLIENT='Jc Jmin Jmax I1 I2 I3 I4 I5 ContentPaddingAddition DisableCookies'
-
-# сессионные, у каждой стороны (клиент-сервер) свои, и могут не совпадать между клиентами.
-# Если их не использовать, то используются стнадртные AWG константы
-NAME_PARAMS_OBFUSCATION_LOCAL='RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts'
-
