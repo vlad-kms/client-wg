@@ -7,9 +7,11 @@
 # shellcheck disable=SC2016
 # shellcheck disable=SC2317
 
-# TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
-# TODO Сделать, чтобы аргументы можно было передавать и <argname> <valname>, и <argname>=<valname>
-# TODO пересмотреть функции check ip, get ip что-то не нравится, можно улучшить
+# TODO FEACHER Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
+# TODO FEACHER Сделать, чтобы аргументы можно было передавать и <argname> <valname>, и <argname>=<valname>
+# TODO FEACHER пересмотреть функции check ip, get ip что-то не нравится, можно улучшить
+# TODO FEACHER предусмотреть аргумент --update-pkg и только при наличии этого флага запускать apt update, apt upgrade
+# TODO FEACHER предусмотреть аргумент --backup и при наличии этого флага перед началом работы скрипта делать резервирование конфигов (сервера и клиентов)
 
 # shellcheck disable=SC2034
 NC='\033[0m'
@@ -327,40 +329,41 @@ _format_pipe_cmd() {
     sh -c "printf '%s' \"${safe_cmd}\"" _ "$@"
 }
 
-#
-exec_cmd() {
-    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
-        "$@" > /dev/null 2>&1
-        # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
-        # if [ "$is_debug" = "0" ]; then
-        #     "$@" > /dev/null 2>&1
-        # else
-        #     printf "${GREEN}" >&2
-        #     "$@" >&2
-        #     printf "${NC}" >&2
-        # fi
-    else
-        local ttt="$@"
-        ttt=$(echo "$ttt" | sed -E 's/^([^ ]*).*\s([^ ]*)\s*$/\1..\2/')
-        printf "${PURPLE}Выполнить команду: '${ttt}'${NC}\n" 1>&2
-    fi
-}
+# #
+# exec_cmd() {
+#     if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
+#         "$@" > /dev/null 2>&1
+#         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
+#         # if [ "$is_debug" = "0" ]; then
+#         #     "$@" > /dev/null 2>&1
+#         # else
+#         #     printf "${GREEN}" >&2
+#         #     "$@" >&2
+#         #     printf "${NC}" >&2
+#         # fi
+#     else
+#         local ttt="$@"
+#         ttt=$(echo "$ttt" | sed -E 's/^([^ ]*).*\s([^ ]*)\s*$/\1..\2/')
+#         printf "${PURPLE}Выполнить команду: '${ttt}'${NC}\n" 1>&2
+#     fi
+# }
 
-#
-exec_cmd_with_result() {
-    local res=''
-    # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-    if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
-        res=$("$@")
-        # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
-        # debug "${res}"
-    else
-        local ttt="$@"
-        ttt=$(echo "$ttt" | sed -E 's/^([^ ]*).*\s([^ ]*)\s*$/\1..\2/')
-        printf "${PURPLE}Выполнить команду: '${ttt}'${NC}\n" 1>&2
-    fi
-    printf "%s" "${res}"
-}
+# #
+# exec_cmd_with_result() {
+#     local res=''
+#     # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
+#     if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
+#         res=$("$@")
+#         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
+#         # debug "${res}"
+#     else
+#         local ttt="$@"
+#         ttt=$(echo "$ttt" | sed -E 's/^([^ ]*).*\s([^ ]*)\s*$/\1..\2/')
+#         printf "${PURPLE}Выполнить команду: '${ttt}'${NC}\n" 1>&2
+#     fi
+#     printf "%s" "${res}"
+# }
+
 ##
 # USAGE:
 # exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
@@ -872,7 +875,6 @@ check_os() {
 # $2    - имя переменной
 # $3    - значение по-умолчанию
 get_item_str_old() {
-    debug "get_item_str BEGIN"
     if [ -n "${1}" ]; then
         local val="$(echo "${1}" | sed -En "s/^(.*[; \t])??(${2})\s*=\s*([^'\";][^; ]*|[\"][^\"]*\"|['][^']*')[; \t]?.*$/\3/p")"
         if [ -z "${val}" ]; then
@@ -891,7 +893,6 @@ get_item_str_old() {
         printf ''
         local res=1
     fi
-    debug "get_item_str END ==========================="
     # shellcheck disable=SC2086
     return $res
 }
@@ -901,10 +902,8 @@ get_item_str_old() {
 # $2 - имя переменной
 # $3 - значение по-умолчанию
 get_item_str() {
-    debug "get_item_str BEGIN"
     if [ -z "${1}" ] || [ -z "${2}" ]; then
         printf '%s' "${3:-}"
-        debug "get_item_str END ==========================="
         [ -n "${3}" ] && return 0 || return 1
     fi
 
@@ -983,17 +982,13 @@ get_item_str() {
     if [ $rc -ne 0 ] || [ -z "${val}" ]; then
         if [ -n "${3+x}" ] && [ -n "${3}" ]; then
             printf '%s' "${3}"
-            debug "get_item_str END ==========================="
             return 0
         else
             printf ''
-            debug "get_item_str END ==========================="
             return 1
         fi
     fi
-
     printf '%s' "${val}"
-    debug "get_item_str END ==========================="
     return 0
 }
 
@@ -2212,60 +2207,234 @@ wg_uninstall() {
     debug "wg_uninstall END =============================================="
 }
 
+# Возвращает 0, если разрешено менять файл конфигурации сервера
+# (не включен dry_run ИЛИ явно задан обходной флаг gpdri=1)
+# shellcheck disable=2154
+_can_modify_server_conf() {
+    [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ] || [ "${gpdri}" = "1" ]
+}
+
+# Выводит клиентов из конфига.
+# $1 - файл конфига (awg0.conf)
+# $2 - режим: "managed" (только с # NAME) или "all" (все [Peer]). По-умолчанию: all
+# $3 - фильтр по точному имени клиента (опционально)
+_parse_peers() {
+    debug "_parse_peers BEGIN ============================================"
+    debug "ARGS:" "$@"
+    local _wg_conf="${1:-"${FILE_CONF_WG}"}"
+    if [ -z "$_wg_conf" ] || [ ! -f "${_wg_conf}" ]; then
+        err "\$WG_CONFIG_FILE ($_wg_conf): НЕ задан или НЕ существует!"
+    fi
+    debug "_wg_conf: ${_wg_conf}"
+    # Запускаем awk и передаем внутрь две внешние shell-переменные:
+    # mode ("managed" или "all") и target (имя конкретного клиента или пусто)
+    awk -v mode="${2:-managed}" -v target="${3:-}" '
+        # Объявляем функцию, которая срабатывает, когда секция [Peer] закончилась
+        # и пора решить, выводить ли её на экран
+        function flush_peer() {
+            # Если мы до этого читали не секцию [Peer] (например, [Interface]), выходим
+            if (!in_peer) return
+            # Если задан поиск по конкретному имени (target), а имя пира не совпало — пропускаем
+            if (target != "" && name != target) return
+            # Если включен режим только управляемых клиентов ("managed"), а # NAME не найден — пропускаем
+            if (mode == "managed" && name == "") return
+
+            # Выбираем IP для отображения: если в конфиге есть # IP — берем его,
+            # иначе берем первый адрес из строки AllowedIPs
+            disp_ip = (ip != "" ? ip : first_allowed)
+            
+            # Если имя найдено — увеличиваем счетчик и печатаем строку управляемого клиента
+            if (name != "") {
+                count++
+                printf "%d) %s;\t%s\n", count, name, disp_ip
+            } else {
+                # Иначе (в режиме "all") печатаем как неуправляемого пира с его PublicKey
+                count++
+                printf "%d) [unmanaged];\t%s\t(%s)\n", count, disp_ip, pubkey
+            }
+        }
+
+        # Правило срабатывает на любую строку, начинающуюся с "[" (например, [Interface] или [Peer])
+        /^\[/ {
+            # Сначала обрабатываем и выводим предыдущую накопленную секцию
+            flush_peer()
+            # Проверяем, является ли новая секция именно [Peer] (1 — да, 0 — нет)
+            in_peer = ($0 ~ /^\[Peer\]/)
+            # Сбрасываем переменные для новой секции
+            name = ""; ip = ""; pubkey = ""; first_allowed = ""
+            # Переходим к чтению следующей строки файла
+            next
+        }
+
+        # Блок выполняется для всех строк внутри секции [Peer]
+        in_peer {
+            # Если строка вида "# NAME = ..." (с любым числом пробелов)
+            if ($0 ~ /^[[:space:]]*#[[:space:]]*NAME[[:space:]]*=/) {
+                # Удаляем всё от начала строки до знака "=" и пробелы после него
+                sub(/^[[:space:]]*#[[:space:]]*NAME[[:space:]]*=[[:space:]]*/, "", $0)
+                # Удаляем пробелы в конце строки
+                sub(/[[:space:]]*$/, "", $0)
+                # Сохраняем чистое имя клиента
+                name = $0
+            } 
+            # Аналогично извлекаем значение из "# IP = ..."
+            else if ($0 ~ /^[[:space:]]*#[[:space:]]*IP[[:space:]]*=/) {
+                sub(/^[[:space:]]*#[[:space:]]*IP[[:space:]]*=[[:space:]]*/, "", $0)
+                sub(/[[:space:]]*$/, "", $0)
+                ip = $0
+            } 
+            # Аналогично извлекаем PublicKey
+            else if ($0 ~ /^[[:space:]]*PublicKey[[:space:]]*=/) {
+                sub(/^[[:space:]]*PublicKey[[:space:]]*=[[:space:]]*/, "", $0)
+                sub(/[[:space:]]*$/, "", $0)
+                pubkey = $0
+            } 
+            # Извлекаем первый IP из списка AllowedIPs (на случай, если # IP не задан)
+            else if ($0 ~ /^[[:space:]]*AllowedIPs[[:space:]]*=/) {
+                sub(/^[[:space:]]*AllowedIPs[[:space:]]*=[[:space:]]*/, "", $0)
+                # Разрезаем строку по запятой в массив a
+                split($0, a, ",")
+                # Убираем пробелы по краям первого элемента массива
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", a[1])
+                first_allowed = a[1]
+            }
+        }
+        # Когда файл закончился, сбрасываем последнюю накопленную секцию [Peer]
+        END { flush_peer() }
+    ' "${_wg_conf}"
+    debug "_parse_peers END =============================================="
+}
+
+# TODO MARK 1
+# Удаляет клиента из конфига
+# $1 - имя клиента (value из '# NAME = value)
+# $2 - файл конфига (awg0.conf, wg0.conf)
+_delete_peer_by_name() {
+    debug "_delete_peer_by_name BEGIN =============================================="
+    debug "ARGS:" "$@"
+    local _name="$1"
+    local _file_wg="$2"
+    local _tmp_file="${_file_wg}.tmp.$$"
+    local res
+    if ! _can_modify_server_conf; then
+        prefix_msg_line='DRY_RUN ::' msg_color="${PURPLE}" msg "Удаление пира '${_name}' из файла '${_file_wg}'"
+        return 0
+    fi
+    if awk -v target="${_name}" '
+        # Функция вывода накопленного блока текста
+        function flush_block() {
+            # Если буфер пуст (самое начало файла) — ничего не делаем
+            if (block == "") return
+            # Печатаем блок обратно в файл ТОЛЬКО если это не [Peer]
+            # ИЛИ если имя клиента в этом [Peer] не совпадает с удаляемым (target)
+            if (!in_peer || name != target) {
+                printf "%s", block
+            }
+        }
+
+        # Встретили заголовок новой секции ([Interface] или [Peer])
+        /^\[/ {
+            # Решаем судьбу предыдущего блока (печатаем или выбрасываем)
+            flush_block()
+            # Определяем, началась ли секция [Peer]
+            in_peer = ($0 ~ /^\[Peer\]/)
+            # Очищаем имя для новой секции
+            name = ""
+            # Начинаем копить новый блок с текущей строки заголовка
+            block = $0 "\n"
+            next
+        }
+
+        # Для всех остальных строк файла (включая строки до первой секции, если они есть)
+        {
+            # Если мы внутри [Peer] и встретили строку "# NAME = ..."
+            if (in_peer && $0 ~ /^[[:space:]]*#[[:space:]]*NAME[[:space:]]*=/) {
+                # Копируем строку во временную переменную, чтобы не испортить оригинал $0
+                line = $0
+                sub(/^[[:space:]]*#[[:space:]]*NAME[[:space:]]*=[[:space:]]*/, "", line)
+                sub(/[[:space:]]*$/, "", line)
+                name = line
+            }
+            # Дописываем текущую строку в буфер блока без изменений
+            block = block $0 "\n"
+        }
+
+        # В конце файла обрабатываем последний накопленный блок
+        END { flush_block() }
+    ' "${_file_wg}" > "${_tmp_file}" && mv "${_tmp_file}" "${_file_wg}"; then
+        chmod 0600 "${_file_wg}"
+        res=0
+    else
+        rm -f "${_tmp_file}"
+        err "Ошибка при удалении клиента '${_name}' из файла '${_file_wg}'"
+        res=1
+    fi
+    debug "_delete_peer_by_name END =============================================="
+    # shellcheck disable=2086
+    return $res
+}
+
+# TODO ПОТОМ УДАЛИТЬ КОММЕНТАРИИ
 # Проверить управляется ли клиент данным скриптом, т.е. можно ли удалять этого клиента или обновлять о нем информацию
 # $1 - имя клиента, должно быть точное совпадение
 # $2 - имя файла конфигурации Wireguard
 check_can_managed_client() {
-    local _btc="${BEGIN_TITLE_CLIENT}"
-    local _etc="${END_TITLE_CLIENT}"
-    local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
+    # local _btc="${BEGIN_TITLE_CLIENT}"
+    # local _etc="${END_TITLE_CLIENT}"
+    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
+
+    local _name="$1"
     local _file_wg="$2"
-    if [ -n "$1" ]; then
-        # имя клиента не пустое
-        # shellcheck disable=SC2046
-        local _s=$(awk -v v1="${_btc}" -v v2="${_etc}" '
-            $0 ~ v1 {last_begin = $3; last_str = $3"; "$4}
-            $0 ~ v2  && last_begin == $4 {count++; print count") "last_str}
-        ' "${_file_wg}" | sed -En "s/^[0-9]*\)\s*($1);.*$/\1/p")
-        # echo "$_s" | sed -En "s/^[0-9]*\)\s*($1);.*$/\1/p"
-        if [ -z "$_s" ]; then
-            return 1
-        else
-            return 0
-        fi
-    else
-        # Ошибка
+
+    if [ -z "${_name}" ] || [ ! -f "${_file_wg}" ];then
+        err "check_can_managed_client: не передано имя клиента, или имя файла конфигурации, или нет файла конфигурации"
         return 1
     fi
+    # # имя клиента не пустое
+    # # shellcheck disable=SC2046
+    # local _s=$(awk -v v1="${_btc}" -v v2="${_etc}" '
+    #     $0 ~ v1 {last_begin = $3; last_str = $3"; "$4}
+    #     $0 ~ v2  && last_begin == $4 {count++; print count") "last_str}
+    # ' "${_file_wg}" | sed -En "s/^[0-9]*\)\s*($1);.*$/\1/p")
+    # # echo "$_s" | sed -En "s/^[0-9]*\)\s*($1);.*$/\1/p"
+    # if [ -z "${_s}" ]; then
+    #     return 1
+    # else
+    #     return 0
+    # fi
+    [ -n "$(_parse_peers "${_file_wg}" "managed" "${_name}")" ]
 }
 
+# TODO ПОТОМ УДАЛИТЬ КОММЕНТАРИИ
 # Поиск клиента по имени в файле конфигурации сервера
 # $1 - имя клиента для поиска
 # $2 имя файла настроек сервера ...wg<N>.conf
 search_client() {
-    local _btc="${BEGIN_TITLE_CLIENT}"
-    local _etc="${END_TITLE_CLIENT}"
-    local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
-    local _name="$1"
-    local _file_wg="${2:-"${FILE_CONF_WG}"}"
-    if [ -n "${_name}" ]; then
-        if grep -E "^${_btc}${_name}${_dtc}" "${_file_wg}" > /dev/null; then
-            return 0
-        else
-            return 1
-        fi
-    else
-        return 1
-    fi
+    # local _btc="${BEGIN_TITLE_CLIENT}"
+    # local _etc="${END_TITLE_CLIENT}"
+    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
+    # local _name="$1"
+    # local _file_wg="${2:-"${FILE_CONF_WG}"}"
+    # if [ -n "${_name}" ]; then
+    #     if grep -E "^${_btc}${_name}${_dtc}" "${_file_wg}" > /dev/null; then
+    #         return 0
+    #     else
+    #         return 1
+    #     fi
+    # else
+    #     return 1
+    # fi
+    check_can_managed_client "$1" "$2"
 }
 
+# TODO ПОТОМ УДАЛИТЬ
 # Удалить файлы настроек для клиента
 # $1 имя клиента
 # $2 имя файла настроек сервера ...wg<N>.conf
 delete_client_config_serv() {
-    local _btc="${BEGIN_TITLE_CLIENT}"
-    local _etc="${END_TITLE_CLIENT}"
-    local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
+    # local _btc="${BEGIN_TITLE_CLIENT}"
+    # local _etc="${END_TITLE_CLIENT}"
+    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
     local _name="$1"
     local _file_wg="${2:-"${FILE_CONF_WG}"}"
     if [ -n "${_name}" ]; then
@@ -2277,21 +2446,18 @@ delete_client_config_serv() {
         pipe_verbose=1 exec_pipe 'rm -f "$1"' "${clnt_qrc}"
         pipe_verbose=1 exec_pipe 'rm -f "$1"' "${clnt_qrc}.ansiutf8"
         # удалить в файле конфигурации сервера инфу о клиенте
-        if [ -n "${_file_wg}" ] && [ -f "${_file_wg}" ]; then
-            local _esc_name="$(printf '%s' "${_name}" | sed 's/[][\.^$*+?(){}|]/\\&/g')"
-            if grep -E "^${_etc}${_esc_name}${_dtc}" "${_file_wg}" > /dev/null; then
-                exec_pipe 'sed -i -En "/^$1$2$3/,/^$4$2$3/!p" "$5"'  "${_btc}" "${_esc_name}" "${_dtc}" "${_etc}" "${_file_wg}"
-            fi
-        fi
+        _delete_peer_by_name "${_name}" "${_file_wg}"
     fi
 }
 
 # функция работы с клиентом
-# $1 action
-# $2 name
-# клиенты в файле конфигурации wg<N>.conf описываются следующим образом
-# ### Client=NAME_CLIENT=DESC CLIENT до конца строки
-# остальные строки до следуюющей строки такого вида или до конца файла - это параметры Wireguard для этого клиента
+# $1 action - указывает, что делать, обязательный параметр
+# $2 name   - имя клиента, опциональный параметр
+# клиенты в файле конфигурации [a]wg<N>.conf описываются следующим образом
+# ### [Peer]
+# ### # NAME = ClientName   - имя клиента, обязательно
+# ### # IP   = ClientIP     - IP алрес клиента, опционально. Если отстуствует, то взять первый IP из AllowedIPS
+# ### остальные параметры Wireguard для этого клиента до следующего [Peer] или до конца файла
 client_action() {
     debug "client_action BEGIN ============================"
     # shellcheck disable=SC2116
@@ -2300,11 +2466,13 @@ client_action() {
     local _action="$1"
     local _name="$2"
     debug "_name: ${_name}"
-    local _btc="${BEGIN_TITLE_CLIENT}"
-    local _etc="${END_TITLE_CLIENT}"
-    local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
-    # local _file_wg="$(realpath -m "$(_join_path "${path_wg}" "${SERVER_WG_NIC}.conf")")"
+    # local _btc="${BEGIN_TITLE_CLIENT}"
+    # local _etc="${END_TITLE_CLIENT}"
+    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
+
     local _file_wg="${FILE_CONF_WG}"
+
+    local _s=''
     debug "_file_wg: ${_file_wg}"
     case "${_action}" in
     'list')
@@ -2312,43 +2480,21 @@ client_action() {
             msg "Клиент ${_name} не может управляться данным скриптом"
             return 1
         fi
-        # NUMBER_OF_CLIENTS="$(grep -c -E "^${_btc}" "${_file_wg}")"
-        if [ -z "${list_all}" ] || [ "${list_all}" = 0 ]; then
+        # local _count_clients="$(grep -c "\[Peer\]" "${_file_wg}")"
+        if [ -z "${list_all}" ] || [ "${list_all}" = "0" ]; then
             msg "Управляемые данным скриптом клиенты в конфигурации ${_file_wg}:\n"
-            # shellcheck disable=SC2046
-            local _s=$(awk -v v1="${_btc}" -v v2="${_etc}" '
-                $0 ~ v1 {last_begin = $3; last_str = $3";\t"$4}
-                $0 ~ v2 && last_begin == $4 {count++; print count") "last_str}
-            ' "${_file_wg}" | grep "${_name}")
+            _s="$(_parse_peers "${_file_wg}" 'managed' "${_name}")"
         else
             msg "Все клиенты в конфигурации ${_file_wg}:\n"
-            # алгоритм, который ищет по комментам
-            #local _s=$(awk -v v1="${_btc}" -v v2="${_etc}" '
-            #    $0 ~ v1 {count++; print count") "$3";\t"$4}
-            #' "${_file_wg}" | grep "${_name}")
-            # алгоритм, который ищет по [peer]
-            # shellcheck disable=SC2046
-            local _s=$(awk '
-                /^\[Peer\]/ {peer_num++; peer_active = 1; next};
-                peer_active && /^PublicKey *=/ {
-                    split($0, arr, " = ");
-                    pk = arr[2];
-                    # peer_active = 0
-                }
-                peer_active && /^AllowedIPs *=/ {
-                    split($0, arr, "=");
-                    printf "Peer %d: AllowedIPs=%s ; %s\n", peer_num, arr[2], pk;
-                    peer_active = 0
-                }
-            ' "${_file_wg}")
+            _s="$(_parse_peers "${_file_wg}" 'all' "${_name}")"
         fi
-        msg "$_s"
-
+        # msg "${_s}"
+        printf "%s\n" "${_s}"
     ;;
     'del')
         # Проверить что передано имя клиента
         if [ -z "${_name}" ]; then
-            err "Не указано обязательное имя клиента для удаления"
+            err "client del: Не указано обязательное имя клиента для удаления"
             exit 1
         fi
         if [ -n "${_name}" ] && ! check_can_managed_client "${_name}" "${_file_wg}"; then
@@ -2356,12 +2502,12 @@ client_action() {
             return 1
         fi
         delete_client_config_serv "${_name}" "${_file_wg}"
-        # client_action "list"
+        # _delete_peer_by_name "${_name}" "${_file_wg}"
     ;;
     'add')
         # Проверить что передано имя клиента
         if [ -z "${_name}" ]; then
-            err "Не указано обязательное имя клиента для его создания"
+            err "client new : Не указано обязательное имя клиента для его создания"
             exit 1
         fi
         # Подготовить адрес:порт для подключения клиента Wireguard
@@ -2373,48 +2519,53 @@ client_action() {
             if ! _endswith "${SERVER_PUB_IP}" "]"; then
                 SERVER_PUB_IP="${SERVER_PUB_IP}]"
             fi
-            debug "Адрес для подключения к серверу ${SERVER_PUB_IP}"
+            debug "client new : Адрес для подключения к серверу ${SERVER_PUB_IP}"
         elif check_ipv4_addr "${SERVER_PUB_IP}"; then
-            debug "Адрес для подключения к серверу ${SERVER_PUB_IP}"
+            debug "client new : Адрес для подключения к серверу ${SERVER_PUB_IP}"
         else
-            err "Неверный адрес ${SERVER_PUB_IP} для подключения к серверу Wireguard"
+            err "client new : Неверный адрес ${SERVER_PUB_IP} для подключения к серверу Wireguard"
             exit 1
         fi
         # Найти в файле конфигурации сервера ListenPort и использовать значение как порт для подключения
         # Иначе взять ${SERVER_PORT}
         local _port="$(grep -E '^\s*ListenPort' "${_file_wg}" | sed -En 's/^\s*ListenPort\s*=\s*([0-9]*).*$/\1/p')"
-        # debug "_port: ${_port}"
         if [ -z "${_port}" ]; then
-            local _port="${SERVER_PORT}"
+            _port="${SERVER_PORT}"
         fi
-        debug "_port: ${_port}"
+        debug "client new : _port: ${_port}"
         local _endpoint="${SERVER_PUB_IP}:${_port}"
-        debug "_endpoint: ${_endpoint}"
+        debug "client new : _endpoint: ${_endpoint}"
         # AllowedIPs для клиента
         local _allowed_ips_client='0.0.0.0/0'
         if [ -n "${use_ipv6}" ] && [ "${use_ipv6}" = "1" ]; then
             local _allowed_ips_client="${_allowed_ips_client}, ::0/0"
         fi
-        debug "_allowed_ips_client: ${_allowed_ips_client}"
+        debug "client new : _allowed_ips_client: ${_allowed_ips_client}"
         # IPv4 клиента
         # Проверить что передали ipv4 и ipv6, если указано использовать ipv6 (есть аргумент --use-ipv6)
         if [ -z "${ipv4}" ]; then
-            err "Для сервера Wireguard должен быть обязательно указан IPv4"
+            err "client new : Для сервера Wireguard должен быть обязательно указан IPv4"
             return 1
         fi
         # WIREGUARD SERVER IPv6/MASK
         if [ -z "${ipv6}" ]; then
             if [ -n "${use_ipv6}" ] && [ "${use_ipv6}" != "0" ]; then
-                err "Т.к. --use-ipv6 указан в аргументах запуска, то адрес ipv6 обязателен. А он не указан"
+                err "client new : Т.к. --use-ipv6 указан в аргументах запуска, то адрес ipv6 обязателен. А он не указан"
                 return 1
             fi
         fi
         # адрес клиента с маской 32
-        local _ipv4_client="$(get_item_str "$(get_ip_mask_4 "${ipv4}")" "ip")/32"
+        local _ipv4_client=''
+        if [ -n "${ipv4}" ]; then
+            _ipv4_client="$(get_item_str "$(get_ip_mask_4 "${ipv4}")" "ip")/32"
+        fi
         # IPv6 клиента с префиксом 128
-        local _ipv6_client="$(get_item_str "$(get_ip_mask_6 "${ipv6}")" "ip")/128"
-        debug "_ipv4_client: ${_ipv4_client}"
-        debug "_ipv6_client: ${_ipv6_client}"
+        local _ipv6_client=""
+        if [ -n "${ipv6}" ]; then
+            _ipv6_client="$(get_item_str "$(get_ip_mask_6 "${ipv6}")" "ip")/128"
+        fi
+        debug "client new : _ipv4_client: ${_ipv4_client}"
+        debug "client new : _ipv6_client: ${_ipv6_client}"
         local _address="${_ipv4_client}"
         if [ -n "${use_ipv6}" ] && [ "${use_ipv6}" != "0" ] && [ -n "${_ipv6_client}" ]; then
             if [ -z "${ipv4}" ]; then
@@ -2423,34 +2574,37 @@ client_action() {
                 local _address="${_ipv4_client}, ${_ipv6_client}"
             fi
         fi
-        debug "Address: ${_address}"
+        debug "client new : Address: ${_address}"
         # AllowedIPs для сервера
         local _allowed_ips_srv="${_address}"
         if [ -n "${client_allowed_ips}" ]; then
             _allowed_ips_srv="${_allowed_ips_srv}, ${client_allowed_ips}"
         fi
-        debug "_allowed_ips_srv: ${_allowed_ips_srv}"
+        debug "client new : _allowed_ips_srv: ${_allowed_ips_srv}"
         # DNS для клиента $dns_list
         dns_list=${dns_list:=${DEF_CLIENT_DNS}}
-        debug "dns_list: ${dns_list}"
+        debug "client new : dns_list: ${dns_list}"
         # сформировать ключи для клиента
         local _client_key_priv="$("$name_service" genkey)"
         local _client_key_pub="$(echo "${_client_key_priv}" | "$name_service" pubkey)"
         local _client_key_pkey="$("$name_service" genpsk)"
-        # создать файл для клиента
+
+        # # создать файл для клиента
         local clnt_cfg="$(_join_path "${path_out}" "${_name}-client.conf")"
         local serv_cfg="$(_join_path "${path_out}" "${_name}-server.conf")"
         local clnt_qrc="$(_join_path "${path_out}" "${_name}-qrcode.png")"
-        pipe_verbose=1 exec_pipe 'touch "$1"' "${clnt_cfg}"
-        pipe_verbose=1 exec_pipe 'touch "$1"' "${serv_cfg}"
-        pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${clnt_cfg}"
-        pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${serv_cfg}"
+        # pipe_verbose=1 exec_pipe 'touch "$1"' "${clnt_cfg}"
+        # pipe_verbose=1 exec_pipe 'touch "$1"' "${serv_cfg}"
+        # pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${clnt_cfg}"
+        # pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${serv_cfg}"
+
         # найти клиента с именем ${_name}, и если есть, то сначала удалить строки из wg.conf для его конфигурации
         # и затем создать новые строки
-        if search_client "${_name}"; then
-            debug "Клиент с именем ${_name} уже есть. Его удаляем"
-            delete_client_config_serv "${_name}" "${_file_wg}"
+        if search_client "${_name}" "${_file_wg}"; then
+            debug "client new : Клиент с именем ${_name} уже есть. Его удаляем"
+            _delete_peer_by_name "${_name}" "${_file_wg}"
         fi
+
         # сформировать файлы конфигурации для клиента
         # [Interface]
         # PrivateKey = $client_key_priv
@@ -2466,7 +2620,9 @@ client_action() {
         # Интервал в секундах для отправки keep-alive пакетов, чтобы сохранить соединение.
         # PersistentKeepalive = 25
         # ....
-
+        local _old_umask
+        _old_umask="$(umask)"
+        umask 077        
         # подготовить строку с PersistentKeepalive
         local str_keepalive=""
         if [ -n "$keepalive" ] && [ "$keepalive" != "0" ]; then
@@ -2475,8 +2631,7 @@ client_action() {
                 local str_keepalive="PersistentKeepalive = ${keepalive}"
             fi
         fi
-        debug "str_keepalive: $str_keepalive"
-        
+        debug "client new : str_keepalive: $str_keepalive"
         # Строка с MTU
         # Приоритет MTU для клиента: 1) -m -> 2) --option CLIENT_MTU -> 3) CLIENT_MTU из --params -> 4) DEF_CLIENT_MTU (unset)
         # $client_mtu_arg вычисляется в main() как пересечение --mtu и --option 'CLIENT_MTU=...'
@@ -2489,7 +2644,7 @@ client_action() {
                 str_mtu="MTU = ${_valid_clnt_mtu}"
             fi
         fi
-        debug "str_mtu: ${str_mtu}"
+        debug "client new : str_mtu: ${str_mtu}"
         #
         {
             printf "[Interface]\n"
@@ -2513,6 +2668,7 @@ client_action() {
         if [ -n "$str_keepalive" ]; then
             printf "%s\n" "${str_keepalive}" >> "${clnt_cfg}";
         fi
+
         # сформировать файлы конфигурации для сервера
         # ###=Client=ASUS_home= Description
         # [Peer]
@@ -2520,42 +2676,66 @@ client_action() {
         # PresharedKey = $client_key_pkey
         # AllowedIPs = 10.16.16.4/32
         # файл конфигурации для сервера в $path_out
+        # local _ip_desc="$( if [ -n "${_ipv4_client}" ]; then echo "${_ipv4_client}"; else echo "${_ipv6_client}"; fi )"
+        # local title_client="### Client ${_name} ${_ip_desc}"
+        # local footer_client="### END Client ${_name} ${_ip_desc}"
+        # debug "title_client: ${title_client}"
+        # debug "footer_client: ${footer_client}"
+        # {
+        #     printf "%s\n" "${title_client}"
+        #     printf "[Peer]\n"
+        #     printf "PublicKey = %s\n" "${_client_key_pub}"
+        #     printf "PresharedKey = %s\n" "${_client_key_pkey}"
+        #     printf "AllowedIPs = %s\n" "${_allowed_ips_srv}"
+        #     printf "%s\n" "${footer_client}"
+        # } >  "${serv_cfg}"
         local _ip_desc="$( if [ -n "${_ipv4_client}" ]; then echo "${_ipv4_client}"; else echo "${_ipv6_client}"; fi )"
-        local title_client="### Client ${_name} ${_ip_desc}"
-        local footer_client="### END Client ${_name} ${_ip_desc}"
-        debug "title_client: ${title_client}"
-        debug "footer_client: ${footer_client}"
+        local _name_client="# NAME = ${_name}"
+        local _ip_client="# IP = ${_address}"
+        debug "_name_client: ${_name_client}"
+        debug "_ip_client: ${_ip_client}"
+        local l1="$(printf "[Peer]\n")"
+        local l2="$(printf "%s\n" "${_name_client}")"
+        local l3="$(printf "%s\n" "${_ip_client}")"
+        local l4="$(printf "PublicKey = %s\n" "${_client_key_pub}")"
+        local l5="$(printf "PresharedKey = %s\n" "${_client_key_pkey}")"
+        local l6="$(printf "AllowedIPs = %s\n" "${_allowed_ips_srv}")"
         {
-            printf "%s\n" "${title_client}"
-            printf "[Peer]\n"
-            printf "PublicKey = %s\n" "${_client_key_pub}"
-            printf "PresharedKey = %s\n" "${_client_key_pkey}"
-            printf "AllowedIPs = %s\n" "${_allowed_ips_srv}"
-            printf "%s\n" "${footer_client}"
+            printf "%s" "${l1}"
+            printf "%s" "${l2}"
+            printf "%s" "${l3}"
+            printf "%s" "${l4}"
+            printf "%s" "${l5}"
+            printf "%s" "${l6}"
         } >  "${serv_cfg}"
+        # shellcheck disable=2154
         # теперь все тоже самое записать в файл конфигурации для сервера $_file_wg
-        local l1="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${title_client}")"
-        local l2="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "[Peer]")"
-        local l3="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "PublicKey = ${_client_key_pub}")"
-        local l4="$(pipe_verbose=0 exec_pipe_with_result 'echo "$1"' "PresharedKey = ${_client_key_pkey}")"
-        local l5="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "AllowedIPs = ${_allowed_ips_srv}")"
-        local l6="$(pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${footer_client}")"
-        if [ -z "${dry_run}" ] || [ "${dry_run}" = "0" ]; then
+        # local l1="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "[Peer]")"
+        # local l2="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${_name_client}")"
+        # local l3="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${_ip_client}")"
+        # local l4="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "PublicKey = ${_client_key_pub}")"
+        # local l5="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=0 exec_pipe_with_result 'echo "$1"' "PresharedKey = ${_client_key_pkey}")"
+        # local l6="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "AllowedIPs = ${_allowed_ips_srv}")"
+        if _can_modify_server_conf; then
             {
-                printf "%s\n" "${l1}"
-                printf "%s\n" "${l2}"
-                printf "%s\n" "${l3}"
-                printf "%s\n" "${l4}"
-                printf "%s\n" "${l5}"
-                printf "%s\n" "${l6}"
+                printf "%s" "${l1}"
+                printf "%s" "${l2}"
+                printf "%s" "${l3}"
+                printf "%s" "${l4}"
+                printf "%s" "${l5}"
+                printf "%s" "${l6}"
             } >> "${_file_wg}"
+        else
+            prefix_msg_line='DRY_RUN ::' msg_color="${PURPLE}" msg "Добавление пира '${_name}' в '${_file_wg}'"
         fi
+
         # сформировать QR-код для клиента
         if command -v qrencode >/dev/null; then
             debug "Формируем QR-код для клиента в файл ${clnt_qrc}"
             qrencode -t ansiutf8 -l L -o "${clnt_qrc}.ansiutf8" < "${clnt_cfg}"
             qrencode -l L -o "${clnt_qrc}" < "${clnt_cfg}"
         fi
+        umask "${_old_umask}"
     ;;
     'count')
         # Количество активных клиентов на текущий момент
