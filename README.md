@@ -1,237 +1,234 @@
-___
-## 1. Описание: ##
-Скрипт устанавливает Wireguard Server и помогает управлять клиентами, создает нового, удаляет, показывает список всех клиентов в текущей конфигурации сервера.\
-Работает только Debian, Ubuntu, Alpine
+# wg-mgr.sh — POSIX WireGuard / AmneziaWG & nftables Deployment Manager
 
-#### Алгоритм установки:
-1) wg-mgr.sh prepare -c config.conf -i wg0 --ip4 10.18.18.1/24
-   Подготовим файлы с данными для инсталляции, его затем можно подредактировать
-2) wg-mgr install -c config.conf\
-3) wg-mrg.sh client -a new -c config.conf -n client001 --ip4 10.18.18.2/24
+*[Читать на русском](README.md)*
 
-Установит сервер WG с внутренним интерфейсом wg0, адресом 10.18.18.1/24. Создаст ключи для сервера, сохранит их в файле для дальнейшего использования. Создаст файлы конфигурации и QRcode для клиента с именем client001 и ip адресом 10.18.18.2/24.
+A lightweight suite of shell scripts for automating the deployment and management of a **WireGuard** (`wg`) or **AmneziaWG** (`awg`) VPN server with advanced DPI obfuscation and perimeter firewall protection powered by **nftables**.
 
-Если файл config.conf не существует, или в нем нет какой-то переменной INST_* (см. описание в **3. prepare**) и значение для нее не передано в соответствующем аргументе командной строки, то это значение будет запрошено интерактивно при выполнении команды *install*. Это касается внешнего сетевого интерфейса, ip адреса для него, внутреннего сетевого интерфейса, его адресов ipv4 и ipv6, порта UDP на котором WG сервер принимает подключения, списка DNS серверов для клиентов и разрешенных IP адресов на сервере.
+The core management script (`wg-mgr.sh`) is written in pure POSIX `/bin/sh` with zero `bash` dependencies, ensuring compatibility across both full-featured distributions (**Debian 10+**, **Ubuntu 18.04+**, **Raspbian 10+**) and minimal environments (**Alpine Linux**, LXC/LXD containers, BusyBox `ash`).
 
-Опции и описание см.:\
-общие в разделе **2. Использование**\
-по командам в соответствующих разделах **n. ИмяКоманды**
+---
 
-___
-## 2. Использование: ##
+## Project Structure
 
-**wg-mgr.sh [command] [options]**
+* **`wg-mgr.sh`** — main POSIX manager for preparing configs, installing packages, configuring the `wg-quick`/`awg-quick` service, and managing peers.
+* **`nft.rules`** *(template for `-r`)* — comprehensive `nftables` ruleset generator featuring atomic syntax validation (`nft -c`), automatic backup/rollback on errors, and custom rule hooks (`custom_rules.sh`).
+* **`apply_rules.sh`** — firewall script automatically assembled during installation and hooked into the VPN interface via `PostUp` / `PostDown`.
 
-**command** - одна из списка ***[ install, uninstall, prepare, client ]***, 
-по-умолчанию ***install***:
+---
 
-##### Команды: #####
+## Key Features
 
-    TODO НЕ РЕАЛИЗОВАНО uninstall  - удаление пакета wireguard и других, установленных вместе с ним,
-                 а также удалить все созданные каталоги и файлы
-    install    - установка пакета wireguard и других, требующихся для работы (iptables, qrencode и др.)
-    prepare    - подготовить файл с данными для инсталляции
-    client     - работа с клиентами: добавить, удалить, получить список
+### 1. VPN Management (`wg-mgr.sh`)
+* **WireGuard & AmneziaWG (including v2 parameters):** Unified CLI for standard `wg` and DPI-resistant `awg` supporting header obfuscation (`S1–S4`, `H1–H4`), junk packets (`Jc`, `Jmin`, `Jmax`), QUIC/DNS mimicry chains (`I1–I5`), `HeaderProtectionKey`, `RandomTrailers`, `ContentPaddingAddition`, `DisableCookies`, and custom session timers.
+* **Two-Stage Deployment (`prepare` → `install`):** Pre-generate and review `vars4install.conf` before applying changes to the system.
+* **Full Client Lifecycle (`client`):**
+  * Generates client (`<name>-client.conf`) and server (`<name>-server.conf`) config snippets.
+  * Outputs QR codes in both PNG and terminal ANSI UTF-8 formats (`<name>-qrcode.png`, `<name>-qrcode.png.ansiutf8`).
+  * Lists peers (`list`, including manually added peers via `--all`), counts active sessions with handshakes within the last 3 minutes (`count`), and safely removes clients (`del`).
+* **Simulation & Debugging:** Dry-run mode to preview actions without modifying the system (`--dry-run`), automatic masking of private keys and secrets in logs (`--debug`), and a built-in unit test runner (`test <func>`).
 
-#### Опции общие: ####
+### 2. Firewall Architecture (`nft.rules` → `apply_rules.sh`)
+When passing the `nft.rules` template via `-r`, the installer injects paths to `params.conf` and `hand_params.conf`, strips any preamble lines before the first shebang, and wires `apply_rules.sh add` / `apply_rules.sh delete` into the VPN interface configuration:
 
-***-h, --help*** - вывод справочной информации
+* **Atomic Application & Rollback (`safe_apply_rules`):** Validates rules via `nft -c -f`, backs up the active ruleset, and automatically restores it if loading fails.
+* **Traffic Segmentation via Bitwise Marks (`awg_mangle` + `ct mark`):**
+  * `0x100` — allows outbound internet access (SNAT/Masquerade).
+  * `0x200` — allows access to local networks / inter-client VPN routing.
+  * Combining bitmasks isolates clients into distinct access tiers: *internet only*, *internet + LAN* (`NFT_LIST_VPN`), *LAN only without internet* (`NFT_LIST_VPN_ONLY`), and *WAN blocked* (`NFT_LIST_INET_DROP`).
+* **Port Scan Protection & Auto-Unban:**
+  * Probing closed ports on either the WAN or VPN interface—as well as malformed TCP flags (FIN/Xmas/Null scans)—adds the source IP to the dynamic `awg_portscan` set for **24 hours**.
+  * Source whitelist exceptions (`NFT_MAP_ALLOWED_SERVICE_SRC`, e.g., for QUIC/HTTP3 responses from `udp/443`).
+  * **Smart Auto-Unban (`FLAG_REMOVE_BAN_AFTER_RESPONSE=1`):** If a legitimate client ends up in `awg_portscan` but subsequently completes a valid WG/AWG handshake, a rule in the `output` chain automatically removes its IP from the ban set upon sending the server response.
+* **SSH Brute-Force Protection:** Limits concurrent connections (`ct count`) and new connection rates (`meter ssh_meter`), banning offending IPs in `awg_ssh_ban` for **4 hours**.
+* **ARP Spoofing Protection (`arp awg_table_arp`):** Optional ARP reply filtering (`NFT_USE_ARP_TABLE=1`) that accepts `arp reply` packets exclusively from the upstream gateway's MAC address (`PROVIDER_GW_MAC`).
+* **Port Forwarding (DNAT) with Auto-ACL:** From a single `NFT_MAP_DNAT` definition, the script generates both `ip nat prerouting` DNAT rules and the matching `map_forward_acl_dnat` verdict map in `inet filter forward`, alongside `BEFORE_DNAT` and `AFTER_DNAT` ACL hooks.
+* **`systemd-resolved` & `custom_rules.sh` Integration:** Automatically binds local DNS servers (`NFT_DNS_LOCALNET`) and search domains (`NFT_SEARCH_DOMAIN_LOCALNET`) to the VPN interface, and sources `custom_rules.sh` for advanced routing (such as multi-hop or split-tunneling setups).
 
-***&ensp;&ensp;&ensp;--debug*** - вывод справочной информации
+---
 
-***-6, --use-ipv6*** - использовать IPv6 или нет для настройки локальных адресов WgSrv
+## Requirements
 
-***&ensp;&ensp;&ensp;--dry-run*** - команду не выполнять, только показать
+* **OS:** Debian 10+, Ubuntu 18.04+, Raspbian 10+, or Alpine Linux.
+* **Virtualization:** KVM / dedicated server / VM. OpenVZ is blocked; LXC/LXD requires the `-x` (`--allow-lxc`) flag.
+* **Privileges:** Must be executed as `root`.
+* **Dependencies:** `wireguard` / `amneziawg`, `nftables`, `iptables`, `qrencode`, `ipcalc`, `coreutils` (missing packages are installed automatically via `apt-get` or `apk`).
 
-***-w, --wg-path*** *\<pathWG\>* - путь к установленному Wireguard. По-умолчанию: **"/etc/wireguard"**. Позволяет поменять каталог, куда будут создаваться файлы --params при работе скрипта
+---
 
-***-p, --params*** *\<filename\>* - созданный при install файл с уточненными данными используется для создания файлов клиента. По-умолчанию **"pathWG/params.conf"**
+## Quick Start
 
-***-d, --hand-params*** *\<filename\>* - созданный при install файл с расширенными данными для работы сценария настройки iptables. По-умолчанию **"pathWG/hand_params.conf"**
+1. Make the main script executable:
+   ```sh
+   chmod +x wg-mgr.sh
+   ```
 
+2. **(Optional)** Pre-generate installation variables for AmneziaWG:
+   ```sh
+   ./wg-mgr.sh prepare -s awg -i awg0 --ip4 10.9.8.1/24 -u
+   ```
 
-___
-## 3. prepare ##
-1. Готовит файл с параметрами инициализации, имя файла задается в командной строке с помощью аргумента -c (--config). По-умолчанию: **./vars4install.conf**.\
-Например:
+3. Install the server and attach the `nft.rules` firewall template:
+   ```sh
+   ./wg-mgr.sh install -s awg -i awg0 \
+     --ip4 10.9.8.1/24 \
+     -m 1280 \
+     -r ./nft.rules \
+     -t "SSH_PORT=22; NFT_USE_ARP_TABLE=1; FLAG_REMOVE_BAN_AFTER_RESPONSE=1" \
+     -u
+   ```
+   > **Note:** The `-u` (`--update-args`) flag saves the selected service (`-s awg`), paths, and base arguments into `./last-args.conf` so you don't have to repeat them on subsequent runs.
 
-        INST_SERVER_PUB_NIC=ens3
-        INST_SERVER_PUB_IP=192.168.15.41
-        INST_SERVER_WG_NIC=wg1
-        INST_SERVER_WG_IPV4=172.16.7.8/30
-        INST_SERVER_WG_IPV6=fc00:66:66:66:\:1/64
-        INST_SERVER_PORT=50672
-        INST_SERVER_PRIV_KEY=PrivateKey WgSrv
-        INST_SERVER_PUB_KEY=PublicKey WgSrv
-        INST_CLIENT_DNS=1.1.1.1,1.0.0.1
-        INST_ALLOWED_IPS=0.0.0.0/0,::/0
+4. Create your first client:
+   ```sh
+   ./wg-mgr.sh client -a add -n phone_user --ip4 10.9.8.2/32 -k 25
+   ```
 
-    **INST_SERVER_PUB_NIC** - сетевой интерфейс, на котором WireguardServer (WgSrv) принимает входящие пакеты для подключения клиентов. Определяется автоматически с помощью команды ip, но в файле можно поправить на нужный\
-    **INST_SERVER_PUB_IP**  - IP адрес интерфейса INST_SERVER_PUB_NIC. Определяется автоматически с помощью команды ip, но в файле можно поправить на нужный\
-    **INST_SERVER_PORT**    - Порт UDP на котором WgSrv слушает запросы от клиентов. Определяется атоматически случайным образом в диапазоне **49152-65535**\
-    **INST_SERVER_WG_NIC**    - имя внутреннего сетевого интерфейса WgSrv. По-умолчанию: **wg0** (в скрипте из **$DEF_SERVER_WG_NIC**)\
-    **INST_SERVER_WG_IPV4** - IPv4 внутреннего интерфейса. По-умолчанию: **10.66.66.1/24** (в скрипте из **$DEF_SERVER_WG_IPV4/$DEF_SERVER_WG_IPV4_MAS**)\
-    **INST_SERVER_WG_IPV6** - IPv4 внутреннего интерфейса. По-умолчанию: **fc00:66:66:66::1/64** (в скрипте **$DEF_SERVER_WG_IPV6/$DEF_SERVER_WG_IPV6_MAS**)\
-    **INST_SERVER_PRIV_KEY**- приватный ключ сервера WgSrv\
-    **INST_SERVER_PUB_KEY** - публичный ключ сервера WgSrv\
-    **INST_CLIENT_DNS**     - список DNS для клиентов, разделитель серверов ','. По-умолчанию: **1.1.1.1,1.0.0.1** (в скрипте из **$DEF_CLIENT_DNS**)\
-    **INST_ALLOWED_IPS**    - список разрешенных IP адресов на внутреннем интефейсе WgSrv, разделитель адресов ','. По-умолчанию: **0.0.0.0/0,::/0** (в скрипте из **$DEF_ALLOWED_IPS**)
+5. Restart the VPN service to trigger `PostUp` (`apply_rules.sh`):
+   ```sh
+   systemctl restart awg-quick@awg0
+   # Or on Alpine Linux:
+   # rc-service awg-quick.awg0 restart
+   ```
 
-2. Готовит файл с сохраненными аргументами командной строки, имя задается жестко в скрипте **./last-args.conf**. Сохраняются некоторые параметры, чтобы при следующих запусках не вспоминать их значение каждый раз\
-Например:
+---
 
-        path_wg=/etc/wireguard
-        file_params=/etc/wireguard/params.conf
-        file_hand_params=/etc/wireguard/hand_params.conf
-        path_out=/etc/wireguard/.clients
-        file_rules_firewall=./iptables/default-iptables.rules
-        name_service=awg
+## Usage Examples
 
-    ***path_wg*** - путь где установлен Wireguard и храняться все его настройки. Соответствующий аргумент ***-w (--wg-path)***\
-    ***file_params*** - имя файла с параметрами, которые получаются обработкой при инсталляции из файла --config и служит для настройки клиентов. Соответствующий аргумент ***-p (--params)***\
-    ***file_hand_params*** - имя файла с дополнительными параметрами. Он подключается в файле-сценарии с настройками iptables. Соответствующий аргумент ***-d (--hand-params)***\
-    ***path_out*** - путь, где сохраняются файлы с настройками клиентов. Соответствующий аргумент ***-o (--out-path)***\
-    ***file_rules_firewall*** - имя файла-шаблона для сценария настройки iptables. Соответствующий аргумент ***-r (--rules-iptables)***\
-    ***name_service*** - имя сервиса (wg, awg) ***-s (--service)***
- 
+### Client Management (`client`)
+* **Add a client** with custom DNS and PersistentKeepalive:
+  ```sh
+  ./wg-mgr.sh client -a add -n laptop --ip4 10.9.8.3/32 --dns 1.1.1.1,9.9.9.9 -k 25 -m 1280
+  ```
+  *Note: Adding a client with an existing name automatically replaces its previous `[Peer]` block in the server config.*
 
-#### Опции: ####
-Используются для передачи значений в файл инициализации --config
+* **List managed clients** (or all peers in the server config with `--all`):
+  ```sh
+  ./wg-mgr.sh client -a list
+  ./wg-mgr.sh client -a list --all
+  ```
 
-***-c, --config*** *\<NameFile\>* - имя файла с параметрами инициализации\
-***-i, --wg-nic*** *\<IFACE\>* - имя внутреннего сетевого интерфейса, задает значение для **INST_SERVER_WG_NIC** в файле -config\
-***--ip4*** *\<ipv4 address\>* - IPv4 адрес внутреннего сетевого интерфейса, задает значение для **INST_SERVER_WG_IPV4**\
-***--ip6*** *\<ipv6 address\>* - IPv6 адрес внутреннего сетевого интерфейса, задает значение для **INST_SERVER_WG_IPV6**\
-***--dns*** *\<list dns\>* - список DNS серверов, задает значение для **INST_CLIENT_DNS**\
-***-e, --allowed-ips*** *\<list address\>* - список разрешенных адресов для сервераDNS серверов, задает значение для **INST_ALLOWED_IPS**
+* **Count active connections** (handshake within the last 3 minutes):
+  ```sh
+  ./wg-mgr.sh client -a count
+  ```
 
-#### Примеры: ####
+* **Delete a client** from the server config and `clients/` directory:
+  ```sh
+  ./wg-mgr.sh client -a del -n laptop
+  ```
 
-*создаст файлы 'c2.conf' и 'last-args'*
+### Manual Firewall Control (`apply_rules.sh`)
+`apply_rules.sh` can be invoked directly to reload or flush firewall rules without restarting the VPN tunnel:
+```sh
+# Apply firewall rules (creates awg_table_arp, awg_mangle, and filter/nat chains)
+/etc/amnezia/amneziawg/apply_rules.sh add
+
+# Flush and remove all VPN firewall tables/sets (restores policy accept)
+/etc/amnezia/amneziawg/apply_rules.sh del
+
+# Reload only custom user rules (custom_rules.sh)
+ONLY_CUSTOM=1 /etc/amnezia/amneziawg/apply_rules.sh del
+/etc/amnezia/amneziawg/apply_rules.sh add
 ```
-./wg-mgr.sh prepare -c c2.conf --ip4 1.1.1.1/24 --ip6 fd00::1/116 -i wg3 --dns 192.168.15.13,2.2.2.2 -e 0.0.0.0/1
+
+### Simulation & Unit Testing
+```sh
+# Preview client creation without modifying server files
+./wg-mgr.sh client -a add -n test_user --ip4 10.9.8.99/32 --dry-run --debug
+
+# Run an internal script function directly for debugging
+./wg-mgr.sh test check_ip_addr_mask_4 10.9.8.1/24
 ```
-*создаст файлы 'c2.conf' и 'saved.conf'*
+
+---
+
+## CLI Options Reference (`wg-mgr.sh`)
+
+| Option | Description |
+| :--- | :--- |
+| `-s, --service <wg\|awg>` | Protocol selection: `wg` (WireGuard, default) or `awg` (AmneziaWG). |
+| `-i, --wg-nic <name>` | VPN network interface name (default: `wg0`). |
+| `--ip4 <addr/mask>` | Server or client IPv4 address/mask (default server: `10.66.66.1/24`). |
+| `--ip6 <addr/mask>` | Server or client IPv6 address/mask. |
+| `-6, --use-ipv6` | Enable IPv6 in client configurations *(firewall IPv6 support in progress)*. |
+| `-a, --action <act>` | Subcommand for `client`: `add` (`a`, `new`), `del` (`d`, `delete`), `list` (`l`), `count` (`c`). |
+| `-n, --name <name>` | Client identifier (stored in server config as `# NAME = <name>`). |
+| `-m, --mtu <value>` | `MTU` value (`576–9000`, or `1280–9000` when IPv6 is enabled). |
+| `-k, --keepalive <sec>` | `PersistentKeepalive` interval in seconds (default: `0` — disabled). |
+| `--dns <dns1,dns2>` | DNS servers pushed to clients (default: `1.1.1.1,1.0.0.1`). |
+| `-e, --allowed-ips <net>` | Additional subnets appended to the peer's `AllowedIPs` on the server (useful for site-to-site routing). |
+| `-t, --option "K=V; ..."` | Override arbitrary variables (`SERVER_PORT`, `AWG_*`, `NFT_*`). Wrap values containing `;` or spaces in single quotes. |
+| `-w, --wg-path <path>` | Configuration base directory (default: `/etc/wireguard` or `/etc/amnezia/amneziawg`). |
+| `-o, --out-path <path>` | Output directory for client configs and QR codes (default: `./clients` inside `wg-path`). |
+| `-c, --config <file>` | Pre-installation configuration file (default: `vars4install.conf`). |
+| `-p, --params <file>` | Generated server parameters file (default: `params.conf`). |
+| `-d, --hand-params <file>` | Manual overrides and firewall policy file (default: `hand_params.conf`). |
+| `-r, --rules-iptables <file>` | Path to the firewall rules template (`nft.rules`). |
+| `-u, --update-args` | Save current CLI arguments into `./last-args.conf`. |
+| `-x, --allow-lxc` | Allow installation inside LXC/LXD containers. |
+| `--all` | Show all peers in `client -a list`, including unmanaged ones without `# NAME`. |
+| `--dry-run` | Simulation mode; prints commands without modifying the system. |
+| `--debug` | Verbose debug logging (private keys and secrets are automatically redacted). |
+
+---
+
+## Configuration Files (`params.conf` & `hand_params.conf`)
+
+### 1. `params.conf` — Server & Obfuscation Parameters
+Automatically generated during `install`:
+* **Network & Keys:** `SERVER_PUB_NIC`, `SERVER_PUB_IP`, `SERVER_WG_NIC`, `SERVER_WG_IPV4`, `SERVER_WG_IPV4_MASK`, `SERVER_PORT`, `SERVER_PRIV_KEY`, `SERVER_PUB_KEY`, `CLIENT_DNS`, `ALLOWED_IPS`, `CLIENT_MTU`.
+* **AmneziaWG Directives (`AWG_*`):**
+  * Shared (must match on server and client): `AWG_S1–S4`, `AWG_H1–H4`, `AWG_HeaderProtectionKey`, `AWG_RandomTrailers`.
+  * Client-specific (can be overridden per client via `-t`): `AWG_Jc`, `AWG_Jmin`, `AWG_Jmax`, `AWG_I1–I5`, `AWG_ContentPaddingAddition`, `AWG_DisableCookies`.
+  * Session timers: `AWG_RekeyAfterTime`, `AWG_RekeyTimeout`, `AWG_RejectAfterTime`, `AWG_KeepaliveTimeout`, `AWG_MaxHandshakeAttempts`.
+
+### 2. `hand_params.conf` — Firewall & Routing Policies
+Sourced by `apply_rules.sh` after `params.conf`, allowing variable overrides (including `SERVER_PORT`) and granular `nftables` policy control:
+
+| Variable | Description & Format Example |
+| :--- | :--- |
+| `SSH_PORT`, `WG_PROTO`, `WG_NET` | SSH port (`22`), transport protocol (`udp`), and VPN IPv4 CIDR (`10.9.8.0/24`). |
+| `PROVIDER_GW_MAC`, `PROVIDER_GW_IP` | Upstream gateway MAC and IP for ARP spoofing protection (`NFT_USE_ARP_TABLE='1'`). |
+| `NFT_COUNTER` | Enables packet/byte counters in `nftables` rules (`'counter'` or `''`). |
+| `NFT_NAT_NET` | Comma-separated additional subnets permitted to access the internet via NAT. |
+| `NFT_LIST_TRUST_WAN` | Trusted external IPs/domains exempt from WAN port-scan bans and granted SSH access. |
+| `NFT_LIST_TRUST_VPN` | Trusted internal VPN/LAN IPs/subnets with unrestricted access. |
+| `NFT_LIST_VPN` | VPN client IPs granted access to both the internet and local networks. |
+| `NFT_LIST_VPN_ONLY` | VPN client IPs restricted **exclusively** to local networks (no internet access). |
+| `NFT_LIST_INET_DROP` | IPs/subnets explicitly blocked from accessing the internet. |
+| `NFT_DNS_LOCALNET` | Local DNS server IP configured via `systemd-resolved` on the VPN interface. |
+| `NFT_SEARCH_DOMAIN_LOCALNET` | Space-separated local search domains (e.g., `'home.lan office.lan'`). |
+| `NFT_MAP_DNAT` | Port-forwarding map: `'tcp . 443 : 192.168.15.79 . 443, tcp . 80 : 192.168.15.79 . 80'`. |
+| `NFT_MAP_FORWARD_ACL_BEFORE_DNAT` | Explicit `accept`/`drop` verdicts in `forward` evaluated **before** DNAT rules (`ip . proto . port : verdict`). |
+| `NFT_MAP_FORWARD_ACL_AFTER_DNAT` | Explicit `accept`/`drop` verdicts in `forward` evaluated **after** DNAT rules. |
+| `NFT_ALLOWED_SERVICES` | Allowed inbound services on the WAN interface (`'tcp . 80, tcp . 443'`). |
+| `NFT_ALLOWED_SERVICES_VPN` | Allowed inbound services on the internal VPN interface. |
+| `NFT_MAP_ALLOWED_SERVICE_SRC` | Port-scanner whitelist map by `src_ip . proto . sport` (e.g., `'142.250.0.0/15 . udp . 443 : return'`). |
+| `NFT_FILENAME_CUSTOM_RULES` | Filename for custom `nftables` rules script (default: `'custom_rules.sh'`). Invoked with `action="del"` on teardown. |
+| `FLAG_REMOVE_BAN_AFTER_RESPONSE` | `1` — automatically unban an IP from `awg_portscan` when WG/AWG responds to it; `0` — disabled. |
+
+---
+
+## Security Notice for Public Repositories
+
+Before pushing to GitHub, ensure your `.gitignore` excludes generated files containing private keys, server IPs, and client configs:
+```gitignore
+params.conf
+hand_params.conf
+vars4install.conf
+last-args.conf
+apply_rules.sh
+clients/
+*.conf
+*.png
+*.ansiutf8
 ```
-./wg-mgr.sh prepare -c c2.conf --ip4 1.1.1.1/24 --ip6 fd00::1/116 -i wg3 -e 0.0.0.0/1
-```
 
-___
-## 4. install ##
+---
 
-Установка пакета wireguard и других, требующихся для работы (iptables, qrencode и др.)
+## Roadmap
 
-***./last-args.conf*** - жестко заданное в скрипте, имя файла где хранятся аргументы для командной строки. Он создается при выполнении ***prepare*** или при выполнении ***install*** и обновляется при использовании ключа ***-u (--update-args)***
-
-        пример:
-        path_wg=/etc/wireguard
-        file_params=/etc/wireguard/params.conf
-        file_hand_params=/etc/wireguard/hand_params.conf
-        path_out=/etc/wireguard/.clients
-        file_rules_firewall=./iptables/default-iptables.rules
-
-#### Опции: ####
-Используются для передачи значений в файл инициализации --config\
-***-c, --config*** *\<NameFile\>* - имя файла с параметрами инициализации, где хранятся переменные ___INST_*___
-
-        пример файла:
-        INST_SERVER_PUB_NIC=ens3
-        INST_SERVER_PUB_IP=192.168.15.41
-        INST_SERVER_WG_NIC=wg1
-        INST_SERVER_WG_IPV4=172.16.7.8/30
-        INST_SERVER_WG_IPV6=fc00:66:66:66:\:1/64
-        INST_SERVER_PORT=50672
-        INST_SERVER_PRIV_KEY=PrivateKey WgSrv
-        INST_SERVER_PUB_KEY=PublicKey WgSrv
-        INST_CLIENT_DNS=1.1.1.1,1.0.0.1
-        INST_ALLOWED_IPS=0.0.0.0/0,::/0
-
-Если какая-то переменная не определена и не задана соответсвующим аргументом командной строки, то будет запрошено ее значение интерактивно.
-
-***-d, --hand-params*** <filename> - файл для определения дополнительных переменных.
-
-***-i, --wg-nic*** *\<IFACE\>* - имя внутреннего сетевого интерфейса, переопределяет значение **INST_SERVER_WG_NIC** из файла ***--config*** для сервера WG
-
-***--ip4*** *\<ipv4 address\>* - IPv4 адрес внутреннего сетевого интерфейса, переопределяет значение **INST_SERVER_WG_IPV4** из файла ***--config*** для сервера WG
-
-***--ip6*** *\<ipv6 address\>* - IPv6 адрес внутреннего сетевого интерфейса, переопределяет значение **INST_SERVER_WG_IPV6** из файла ***--config*** для сервера WG
-
-***--dns*** *\<list dns\>* - список DNS серверов, переопределяет значение **INST_CLIENT_DNS** из файла ***--config*** для сервера WG
-
-***-e (--allowed-ips)*** *\<list address\>* - список разрешенных адресов для сервераDNS серверов, переопределяет значение **INST_ALLOWED_IPS** из файла ***--config*** для сервера WG
-
-***-u, --update-args*** - флаг, что надо обновить файл с аргументами ***./last-args.conf*** соответственно текущим аргументам командной строки
-
-***-r, --rules-iptables*** <filename>- имя файла-шаблона с правилами iptables (ip6tables). По-умолчанию: ***./iptables/default-iptables.rules***
-
-***-p, --params*** <filename> - имя файл с уточненными данными после инсталяции. Этот файл создается в процессе выполнения данной команды используется при выполнении команды ***client***
-
-***-o, --out-path** <path_out>  - путь куда будут записываться файлы клиента, если каталога нет, то он создается. По-умолчанию: --wg-path/.clients
-
-#### Примеры: ####
-
-
-____
-## 5. client ##
-
-Работа с склиентами в файле конфигурации Wireguard Server.
-Поддерживаемые клиенты - это те которые обрамлены строками
-
-\### Client NAMECLIENT DESC\
-...\
-...\
-\### END Client NAMECLIENT DESC\
-
-Если ***--action del***, то удаляются все строки между ними и они сами
-
-#### Опции: ####
-***-n, --name*** <name client> - имя клиента
-
-***-a, --action*** <action> - указывает что делать: создать клиента, удалить клиента или получить список клиентов, значение должно быть из ACTION_CLIENT (add, del, list):\
-***&nbsp;&nbsp;&nbsp;&nbsp;a | add | new   :***  создать файлы настроек для клиента на сервере и клиенте, файл QRcode для клиента\
-***&nbsp;&nbsp;&nbsp;&nbsp;d | del | delete:***  удалить клиента из файла настроек сервера\
-***&nbsp;&nbsp;&nbsp;&nbsp;l | list        :***  получить список клиентов из файла настроек сервера
-
-***-p, --params*** <filename> - созданный при install файл с уточненными данными
-
-***-d, --hand-params*** <filename> - файл с дополнительными переменными для настройки клиентов
-
-***-i, --wg-nic*** <nic_name> - имя интерфейса сервера для подключения клиента. По этому значению определяется файл конфигурации.
-
-***--ip4*** <address/mask> - IPv4 (ip/mask) клиента
-
-***--ip6*** <address/mask> - IPv6 (ip/mask) клиента
-
-***-e, --allowed-ips*** <network> - список ip адресов, которым разрешен доступ в формате 1.1.1.0/24,fdoo::0/64,2.2.2.2/32. По-умолчанию только адрес клиента в формате 1.1.1.0/32,fdoo::0/64,2.2.2.2/128
-
-***--dns*** <dns1,dns2> - список ip адресов DNS серверов для клиента
-
-***--all*** - вывести при ***--action list*** всех клиентов
-
-***-o, --out-path** <path_out>  - путь куда записываются файлы клиента. По-умолчанию: --wg-path/.clients
-
-#### Примеры: ####
-вывести поддерживаемых клиентов для iface wg3
-```
-./wg-mgr.sh client -a l -i wg3
-```
-вывести клиентf для iface wg3 с именем CLIENT1, если такой есть
-```
-./wg-mgr.sh client -a list -i wg3 -n CLIENT1
-```
-вывести всех, не только поддерживаемых, клиентов для iface wg0
-```
-./wg-mgr.sh client -a l -i wg0 --all
-```
-добавить клиента с миенем CLN1 для iface wg3 --ipv4 10.18.18.2/24
-```
-./wg-mgr.sh client -a new -i wg3 --ip4 10.18.18.2/24
-```
-добавить клиента с миенем CLN2 для iface wg3 ipv4 10.18.18.2/24 и с ipv6 fd01:dd00::2/64
-```
-./wg-mgr.sh client -a new -i wg3 --ip4 10.18.18.2/24 --use-ipv6 --ip6 fd01:dd00::2/64
-```
-добавить клиента с миенем CLN2 для iface wg3 ipv4 10.18.18.2/24 и с ipv6 fd01:dd00::2/64, настройки сервера взять из файла ~/test-wg/wg3.conf, файл параметров инсталляции ~/test-wg/par.conf и создать файлы для клиента в каталоге ~/test-wg/out
-```
-./wg-mgr.sh client -a new -i wg3 --ip4 10.18.18.2/24 --use-ipv6 --ip6 fd01:dd00::2/64 -w ~/test-wg -p par.conf --out-path ~/test-wg/out
-```
+* Implement the `uninstall` command to cleanly remove packages and generated configurations.
+* Support `--arg=value` CLI syntax alongside `--arg value`.
+* Add `--update-pkg` (to gate `apt-get update` / `apk update`) and `--backup` (to snapshot server/client configs before modifications).
+* Full IPv6 support across `nftables` rulesets.
