@@ -49,9 +49,9 @@ ACTION_CLIENT_ADD='a add new'
 ACTION_CLIENT_DEL='d del delete'
 ACTION_CLIENT_LIST='l list'
 
-DELIMITER_TITLE_CLIENT='[ ]'
-BEGIN_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
-END_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+END${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
+# DELIMITER_TITLE_CLIENT='[ ]'
+# BEGIN_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
+# END_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+END${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
 
 VARS_FOR_INSTALL="./vars4install.conf"
 VARS_PARAMS="./params.conf"
@@ -2379,10 +2379,6 @@ _delete_peer_by_name() {
 # $1 - имя клиента, должно быть точное совпадение
 # $2 - имя файла конфигурации Wireguard
 check_can_managed_client() {
-    # local _btc="${BEGIN_TITLE_CLIENT}"
-    # local _etc="${END_TITLE_CLIENT}"
-    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
-
     local _name="$1"
     local _file_wg="$2"
 
@@ -2390,18 +2386,6 @@ check_can_managed_client() {
         err "check_can_managed_client: не передано имя клиента, или имя файла конфигурации, или нет файла конфигурации"
         return 1
     fi
-    # # имя клиента не пустое
-    # # shellcheck disable=SC2046
-    # local _s=$(awk -v v1="${_btc}" -v v2="${_etc}" '
-    #     $0 ~ v1 {last_begin = $3; last_str = $3"; "$4}
-    #     $0 ~ v2  && last_begin == $4 {count++; print count") "last_str}
-    # ' "${_file_wg}" | sed -En "s/^[0-9]*\)\s*($1);.*$/\1/p")
-    # # echo "$_s" | sed -En "s/^[0-9]*\)\s*($1);.*$/\1/p"
-    # if [ -z "${_s}" ]; then
-    #     return 1
-    # else
-    #     return 0
-    # fi
     [ -n "$(_parse_peers "${_file_wg}" "managed" "${_name}")" ]
 }
 
@@ -2410,20 +2394,6 @@ check_can_managed_client() {
 # $1 - имя клиента для поиска
 # $2 имя файла настроек сервера ...wg<N>.conf
 search_client() {
-    # local _btc="${BEGIN_TITLE_CLIENT}"
-    # local _etc="${END_TITLE_CLIENT}"
-    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
-    # local _name="$1"
-    # local _file_wg="${2:-"${FILE_CONF_WG}"}"
-    # if [ -n "${_name}" ]; then
-    #     if grep -E "^${_btc}${_name}${_dtc}" "${_file_wg}" > /dev/null; then
-    #         return 0
-    #     else
-    #         return 1
-    #     fi
-    # else
-    #     return 1
-    # fi
     check_can_managed_client "$1" "$2"
 }
 
@@ -2432,9 +2402,6 @@ search_client() {
 # $1 имя клиента
 # $2 имя файла настроек сервера ...wg<N>.conf
 delete_client_config_serv() {
-    # local _btc="${BEGIN_TITLE_CLIENT}"
-    # local _etc="${END_TITLE_CLIENT}"
-    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
     local _name="$1"
     local _file_wg="${2:-"${FILE_CONF_WG}"}"
     if [ -n "${_name}" ]; then
@@ -2466,9 +2433,6 @@ client_action() {
     local _action="$1"
     local _name="$2"
     debug "_name: ${_name}"
-    # local _btc="${BEGIN_TITLE_CLIENT}"
-    # local _etc="${END_TITLE_CLIENT}"
-    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
 
     local _file_wg="${FILE_CONF_WG}"
 
@@ -2589,14 +2553,10 @@ client_action() {
         local _client_key_pub="$(echo "${_client_key_priv}" | "$name_service" pubkey)"
         local _client_key_pkey="$("$name_service" genpsk)"
 
-        # # создать файл для клиента
+        # имена файлов конфигурации для клиента
         local clnt_cfg="$(_join_path "${path_out}" "${_name}-client.conf")"
         local serv_cfg="$(_join_path "${path_out}" "${_name}-server.conf")"
         local clnt_qrc="$(_join_path "${path_out}" "${_name}-qrcode.png")"
-        # pipe_verbose=1 exec_pipe 'touch "$1"' "${clnt_cfg}"
-        # pipe_verbose=1 exec_pipe 'touch "$1"' "${serv_cfg}"
-        # pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${clnt_cfg}"
-        # pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${serv_cfg}"
 
         # найти клиента с именем ${_name}, и если есть, то сначала удалить строки из wg.conf для его конфигурации
         # и затем создать новые строки
@@ -2670,26 +2630,13 @@ client_action() {
         fi
 
         # сформировать файлы конфигурации для сервера
-        # ###=Client=ASUS_home= Description
         # [Peer]
+        # # NAME = name_client - required
+        # # IP = ip_client - optional
         # PublicKey = $client_key_pub
         # PresharedKey = $client_key_pkey
         # AllowedIPs = 10.16.16.4/32
         # файл конфигурации для сервера в $path_out
-        # local _ip_desc="$( if [ -n "${_ipv4_client}" ]; then echo "${_ipv4_client}"; else echo "${_ipv6_client}"; fi )"
-        # local title_client="### Client ${_name} ${_ip_desc}"
-        # local footer_client="### END Client ${_name} ${_ip_desc}"
-        # debug "title_client: ${title_client}"
-        # debug "footer_client: ${footer_client}"
-        # {
-        #     printf "%s\n" "${title_client}"
-        #     printf "[Peer]\n"
-        #     printf "PublicKey = %s\n" "${_client_key_pub}"
-        #     printf "PresharedKey = %s\n" "${_client_key_pkey}"
-        #     printf "AllowedIPs = %s\n" "${_allowed_ips_srv}"
-        #     printf "%s\n" "${footer_client}"
-        # } >  "${serv_cfg}"
-        local _ip_desc="$( if [ -n "${_ipv4_client}" ]; then echo "${_ipv4_client}"; else echo "${_ipv6_client}"; fi )"
         local _name_client="# NAME = ${_name}"
         local _ip_client="# IP = ${_address}"
         debug "_name_client: ${_name_client}"
@@ -2710,12 +2657,6 @@ client_action() {
         } >  "${serv_cfg}"
         # shellcheck disable=2154
         # теперь все тоже самое записать в файл конфигурации для сервера $_file_wg
-        # local l1="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "[Peer]")"
-        # local l2="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${_name_client}")"
-        # local l3="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${_ip_client}")"
-        # local l4="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "PublicKey = ${_client_key_pub}")"
-        # local l5="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=0 exec_pipe_with_result 'echo "$1"' "PresharedKey = ${_client_key_pkey}")"
-        # local l6="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "AllowedIPs = ${_allowed_ips_srv}")"
         if _can_modify_server_conf; then
             {
                 printf "%s" "${l1}"
