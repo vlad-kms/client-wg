@@ -1,0 +1,167 @@
+#!/bin/bash
+# ==============================================================================
+# Шаблон пользовательских правил nftables (custom_rules.sh)
+# ==============================================================================
+# Подключается автоматически из apply_rules.sh:
+#   - При запуске (apply_rules.sh add): выполняется в основном процессе ПОСЛЕ
+#     успешной проверки и загрузки базовых правил (action="add").
+#   - При остановке (apply_rules.sh del): выполняется в подоболочке (subshell)
+#     ДО удаления основных таблиц и цепочек (action="del").
+#
+# Ручной перезапуск ТОЛЬКО пользовательских правил без пересоздания базовых:
+#   ONLY_CUSTOM=1 /etc/amnezia/amneziawg/apply_rules.sh del
+#   ONLY_CUSTOM=1 /etc/amnezia/amneziawg/apply_rules.sh add
+#
+# ==============================================================================
+# ДОСТУПНЫЕ ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ (наследуются из apply_rules.sh):
+# ==============================================================================
+# Режим вызова:
+#   $action                  - "add" (применение) или "del" (удаление)
+#   $dir_conf                - каталог конфигураций (напр., "/etc/amnezia/amneziawg")
+#
+# Из params.conf и hand_params.conf:
+#   $SERVER_PUB_NIC          - внешний сетевой интерфейс (напр., "eth0")
+#   $SERVER_PUB_IP           - публичный IP сервера
+#   $SERVER_WG_NIC           - интерфейс VPN (напр., "awg0")
+#   $SERVER_WG_IPV4          - IPv4 сервера в VPN-сети (напр., "10.9.8.1")
+#   $SERVER_PORT             - порт VPN-сервера
+#   $WG_PROTO                - транспортный протокол ("udp")
+#   $WG_NET                  - CIDR подсети VPN (напр., "10.9.8.0/24")
+#   $SSH_PORT                - порт SSH
+#   $DEFAULT_ROUTE           - IP шлюза по умолчанию
+#   $PROVIDER_GW_MAC         - MAC шлюза провайдера
+#
+# Таблицы, семейства и цепочки nftables из apply_rules.sh:
+#   $family                  - "inet"
+#   $family_ip               - "ip"
+#   $std_table_filter        - "filter"
+#   $std_table_nat           - "nat"
+#   $awg_table_mangle        - "awg_mangle"
+#   $awg_table_arp           - "awg_table_arp"
+#   $awg_priority            - приоритет правил (10)
+#   $awg_counter             - "counter" или "" (из NFT_COUNTER)
+#
+#   $name_chain_awg_input    - "awg_input"   (цепочка в inet filter)
+#   $name_chain_awg_forward  - "awg_forward" (цепочка в inet filter)
+#   $name_chain_scan_port    - "scan_port"   (цепочка в inet filter)
+#   $name_chain_logdrop      - "logdrop"     (цепочка в inet filter)
+#   $name_chain_logrej       - "logrej"      (цепочка в inet filter)
+#   $name_chain_output       - "output"      (цепочка в inet filter)
+#
+# Множества (sets) и карты (maps) nftables:
+#   $name_set_awg_nat_net    - set "awg_nat_net"   (в inet awg_mangle)
+#   $name_set_awg_vpn        - set "awg_vpn"       (в inet awg_mangle)
+#   $name_set_awg_vpn_only   - set "awg_vpn_only"  (в inet awg_mangle)
+#   $name_set_nat_inet_drop  - set "nat_inet_drop" (в inet awg_mangle)
+#   $name_set_awg_trust_wan  - set "awg_trust_wan" (в inet awg_mangle)
+#   $name_set_awg_trust_vpn  - set "awg_trust_vpn" (в inet awg_mangle)
+#   $name_set_awg_portscan   - set "awg_portscan"  (в inet filter, timeout 24h)
+#   $name_set_awg_ssh_ban    - set "awg_ssh_ban"   (в inet filter, timeout 4h)
+#
+# Битовые маски маркировки трафика (ct mark / meta mark):
+#   $mark_inet               - 0x100 (разрешение выхода в интернет)
+#   $mark_vpn                - 0x200 (разрешение доступа в LAN / между VPN)
+#   $mark_trust_wan          - 1     (доверенный WAN-узел)
+#   $mark_trust_vpn          - 2     (доверенный VPN-узел)
+#
+# Вспомогательные функции из apply_rules.sh:
+#   get_handle_elem "<regexp>" "<nft_object>"
+#     Возвращает handle правила/цепочки для точечного удаления.
+#     Пример: hn=$(get_handle_elem 'comment "Custom DHCP Drop"' "chain inet filter awg_input")
+# ==============================================================================
+
+# Имя пользовательского сета и метки для выборочной маршрутизации (пример для multi-hop)
+custom_set_split_nets="custom_split_nets"
+custom_fwmark="0x300"
+custom_hop_nic="awg1"
+
+custom_add() {
+    # --------------------------------------------------------------------------
+    # Пример 1: Вставка правила в начало цепочки awg_input (блокировка шумного DHCP)
+    # --------------------------------------------------------------------------
+    nft insert rule "$family" "$std_table_filter" "$name_chain_awg_input" index 2 \
+        iifname "$SERVER_PUB_NIC" ip saddr 0.0.0.0 udp sport 68 ct state new \
+        $awg_counter drop comment "Custom: Drop WAN DHCP"
+
+    # --------------------------------------------------------------------------
+    # Пример 2: Выборочная маршрутизация (Policy-Based Routing) во второй туннель (multi-hop)
+    # Создаем сет целевых подсетей в таблице awg_mangle и маркируем трафик для ip rule
+    # --------------------------------------------------------------------------
+    nft add set "$family" "$awg_table_mangle" "$custom_set_split_nets" \
+        '{ type ipv4_addr; flags interval; }'
+
+    # Пример заполнения сета из внешнего списка (если файл существует)
+    if [ -f "${dir_conf}/split_nets.list" ]; then
+        nets=$(grep -Ev '^[[:space:]]*(#|$)' "${dir_conf}/split_nets.list" | paste -sd ',' -)
+        if [ -n "$nets" ]; then
+            nft add element "$family" "$awg_table_mangle" "$custom_set_split_nets" "{ $nets }"
+        fi
+    fi
+
+    # Маркируем новые соединения из WG_NET к целевым адресам меткой $custom_fwmark
+    nft add rule "$family" "$awg_table_mangle" prerouting \
+        iifname "$SERVER_WG_NIC" ip saddr "$WG_NET" ip daddr @"$custom_set_split_nets" \
+        ct state new $awg_counter ct mark set "$custom_fwmark" \
+        comment "Custom: Mark traffic for second hop"
+
+    # Разрешаем форвардинг маркированного трафика в исходящий туннель $custom_hop_nic
+    if ip link show "$custom_hop_nic" >/dev/null 2>&1; then
+        nft insert rule "$family" "$std_table_filter" "$name_chain_awg_forward" index 2 \
+            iifname "$SERVER_WG_NIC" oifname "$custom_hop_nic" \
+            ct mark "$custom_fwmark" $awg_counter accept \
+            comment "Custom: Forward marked traffic to ${custom_hop_nic}"
+
+        # Включаем NAT (masquerade) на исходящем интерфейсе второго хопа
+        if ! nft list chain ip "$std_table_nat" postrouting | grep -q "oifname \"$custom_hop_nic\""; then
+            nft add rule ip "$std_table_nat" postrouting \
+                oifname "$custom_hop_nic" $awg_counter masquerade \
+                comment "Custom: Masquerade on ${custom_hop_nic}"
+        fi
+    fi
+}
+
+custom_del() {
+    # При полном удалении (ONLY_CUSTOM != 1) таблица awg_mangle и цепочки awg_*
+    # будут удалены самим apply_rules.sh, но при ONLY_CUSTOM=1 нужна точечная очистка:
+
+    # 1. Удаляем правило DHCP из awg_input по комментарию
+    hn=$(get_handle_elem 'comment "Custom: Drop WAN DHCP"' "chain $family $std_table_filter $name_chain_awg_input")
+    if [ -n "$hn" ]; then
+        echo "$hn" | xargs -I {} nft delete rule "$family" "$std_table_filter" "$name_chain_awg_input" handle {}
+    fi
+
+    # 2. Удаляем правило форвардинга второго хопа из awg_forward
+    hn=$(get_handle_elem 'comment "Custom: Forward marked traffic' "chain $family $std_table_filter $name_chain_awg_forward")
+    if [ -n "$hn" ]; then
+        echo "$hn" | xargs -I {} nft delete rule "$family" "$std_table_filter" "$name_chain_awg_forward" handle {}
+    fi
+
+    # 3. Удаляем правило маркировки и сет из awg_mangle (если таблица еще существует)
+    if nft list table "$family" "$awg_table_mangle" >/dev/null 2>&1; then
+        hn=$(get_handle_elem 'comment "Custom: Mark traffic for second hop"' "chain $family $awg_table_mangle prerouting")
+        if [ -n "$hn" ]; then
+            echo "$hn" | xargs -I {} nft delete rule "$family" "$awg_table_mangle" prerouting handle {}
+        fi
+        if nft list set "$family" "$awg_table_mangle" "$custom_set_split_nets" >/dev/null 2>&1; then
+            nft delete set "$family" "$awg_table_mangle" "$custom_set_split_nets"
+        fi
+    fi
+
+    # 4. Удаляем правило masquerade для второго хопа из ip nat postrouting
+    hn=$(get_handle_elem 'comment "Custom: Masquerade on' "chain ip $std_table_nat postrouting")
+    if [ -n "$hn" ]; then
+        echo "$hn" | xargs -I {} nft delete rule ip "$std_table_nat" postrouting handle {}
+    fi
+}
+
+case "${action:-add}" in
+    add)
+        custom_add
+        ;;
+    del)
+        custom_del
+        ;;
+    *)
+        echo "custom_rules.sh: неизвестное действие '${action}'" >&2
+        ;;
+esac

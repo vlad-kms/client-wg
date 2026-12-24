@@ -1,0 +1,82 @@
+# Пример файла дополнительных настроек и политик файервола (hand_params.conf)
+# Создается при ./wg-mgr.sh install ... и подключается в apply_rules.sh поверх params.conf
+
+  ### SERVER_PORT: при необходимости переопределить порт из params.conf
+#SERVER_PORT=51821
+
+  ### Порт SSH
+SSH_PORT='22'
+
+  ### Транспортный протокол WireGuard / AmneziaWG
+WG_PROTO='udp'
+
+  ### CIDR IPv4 сети VPN
+WG_NET='10.9.8.0/24'
+
+  ### CIDR IPv6 сети VPN
+WG_NET6=''
+
+  ### MAC-адрес шлюза провайдера VPS (используется при NFT_USE_ARP_TABLE='1')
+PROVIDER_GW_MAC='00:11:22:33:44:55'
+
+  ### IP-адрес шлюза провайдера VPS (если не определяется автоматически через ip route)
+PROVIDER_GW_IP=''
+
+  ### Включение счетчиков пакетов в правилах nftables ('counter' или '')
+NFT_COUNTER='counter'
+
+  ### Дополнительные подсети (через запятую), которым разрешен выход в интернет через NAT
+NFT_NAT_NET='192.168.10.0/24, 192.168.20.0/24'
+
+  ### Доверенные внешние IP / домены (исключения из анти-портскана на WAN, доступ к SSH)
+NFT_LIST_TRUST_WAN='vpn.example.com, 198.51.100.25'
+
+  ### Доверенные IP / подсети внутри VPN и LAN (полный доступ без ограничений)
+NFT_LIST_TRUST_VPN='10.9.8.2, 10.9.8.3, 192.168.10.10'
+
+  ### Адреса VPN-клиентов, которым разрешен доступ и в интернет, и в локальные сети
+NFT_LIST_VPN='10.9.8.4, 192.168.10.0/24'
+
+  ### Адреса VPN-клиентов, которым разрешен доступ ТОЛЬКО в локальные сети (без интернета)
+NFT_LIST_VPN_ONLY='10.9.8.5'
+
+  ### Адреса / подсети, которым запрещен выход в интернет
+NFT_LIST_INET_DROP='10.9.8.6'
+
+  ### Локальный DNS-сервер (настраивается через systemd-resolved на интерфейсе VPN)
+NFT_DNS_LOCALNET='192.168.10.53'
+
+  ### Локальные домены поиска (через пробел)
+NFT_SEARCH_DOMAIN_LOCALNET='home.lan office.lan'
+
+  ### Используемый локальный DNS на VDS (0 - systemd-resolved; 1 - dnsmasq; зарезервировано)
+USED_DNS='0'
+
+  ### Карта проброса портов (DNAT): proto . ext_port : int_ip . int_port
+  ### Автоматически формирует map_dnat и разрешающий map_forward_acl_dnat
+NFT_MAP_DNAT='tcp . 443 : 192.168.10.80 . 443, tcp . 80 : 192.168.10.80 . 80'
+
+  ### Явные правила ACL в цепочке forward ДО правил DNAT (ip . proto . port : verdict)
+NFT_MAP_FORWARD_ACL_BEFORE_DNAT=''
+
+  ### Явные правила ACL в цепочке forward ПОСЛЕ правил DNAT (ip . proto . port : verdict)
+NFT_MAP_FORWARD_ACL_AFTER_DNAT=''
+
+  ### Включить фильтрацию ARP-ответов (защита от ARP-спуфинга: 1 - вкл, 0 - выкл)
+NFT_USE_ARP_TABLE='1'
+
+  ### Дополнительные разрешенные входящие сервисы на внешнем интерфейсе WAN
+NFT_ALLOWED_SERVICES=''
+
+  ### Дополнительные разрешенные входящие сервисы на внутреннем интерфейсе VPN
+NFT_ALLOWED_SERVICES_VPN=''
+
+  ### Имя скрипта с пользовательскими правилами nftables (в каталоге конфигурации)
+NFT_FILENAME_CUSTOM_RULES='custom_rules.sh'
+
+  ### Исключения для сканера портов по src_ip . proto . sport (например, для ответов QUIC/UDP 443)
+NFT_MAP_ALLOWED_SERVICE_SRC='142.250.0.0/15 . udp . 443 : return, 172.217.0.0/16 . udp . 443 : return'
+
+##### ФЛАГИ #####
+  ### Удалять IP из бана awg_portscan после успешного ответа от сервиса WG/AWG (1 - да, 0 - нет)
+FLAG_REMOVE_BAN_AFTER_RESPONSE='1'
