@@ -117,6 +117,8 @@ is_file_args=''
 oi6='[0-9a-fA-F]{1,4}'
 ai4='((1?[0-9][0-9]?|2[0-4][0-9]|25[0-5])\.){3}(1?[0-9][0-9]?|2[0-4][0-9]|25[0-5])'
 
+_pkg_index_updated=0
+
 # Вывод всех сообщений
 # $1 - строки сообщения, может быть несколько
 #
@@ -263,9 +265,113 @@ show_help() {
     msg "    -6, --use-ipv6             - использовать IPv6 или нет для настройки локальных адресов WIREGUARD VPN. НЕ РЕАЛИЗОВАНО (пока)"
     msg "        --dry-run              - команду не выполнять, только показать"
     msg "    -u, --update-args          - флаг, что надо обновить файл с аргументами соответственно текущим аргументам командной строки"
+    msg "    -U, --update-pkg           - обновить списки и версии системных пакетов (update/upgrade) перед выполнением"
     msg "    -w, --wg-path <path>       - путь к установленному Wireguard"
     msg "    -x, --allow-lxc            - флаг, что не блокировать установку WIREGUARD в контейнеры и VM LXD"
+    msg "    -B  --no-backup            - отключить автоматическое резервное копирование конфигов перед изменением"
     msg " "
+}
+
+# Резервное копирование конфигураций сервера и клиентов с ротацией старых архивов (включено по умолчанию, отключается --no-backup)
+# -t BACKUP_DIR=dir  - путь куда резервировать конфиги, по-умолчанию "$(_join_path "${path_wg}" "backups")")"
+# -t BACKUP_KEEP=num - сколько (num) резервных копий оставлять, по-умолчанию 10
+_backup_configs() {
+    debug "_backup_configs BEGIN ========================================="
+    local _bkp_dir _bkp_keep
+    _bkp_dir="$(get_item_str "$(get_value_hand_param 'BACKUP_DIR' "$(_join_path "${path_wg}" "backups")")" 'BACKUP_DIR')"
+    _bkp_dir="$(realpath -m "${_bkp_dir}")"
+    _bkp_keep="$(get_item_str "$(get_value_hand_param 'BACKUP_KEEP' '10')" 'BACKUP_KEEP')"
+
+    local _ts
+    _ts="$(date '+%Y%m%d_%H%M%S')"
+    local _bkp_file="${_bkp_dir}/backup_${name_service}_${_ts}.tar.gz"
+
+    # Собираем список существующих целей для бэкапа (без дублей, если файлы уже лежат внутри path_wg)
+    local _targets=""
+    local _real_wg
+    _real_wg="$(realpath -m "${path_wg}")"
+
+    if [ -d "${_real_wg}" ]; then
+        # Проверяем, есть ли в path_wg что-то кроме самой папки backups
+        if find "${_real_wg}" -mindepth 1 -maxdepth 1 ! -name "$(basename "${_bkp_dir}")" 2>/dev/null | grep -q .; then
+            _targets="${_real_wg}"
+        fi
+    fi
+
+    local _item _real_item
+    # shellcheck disable=SC2154
+    for _item in "${file_config}" "${file_params}" "${file_hand_params}" "${path_out}"; do
+        [ -z "${_item}" ] && continue
+        [ -e "${_item}" ] || continue
+        _real_item="$(realpath -m "${_item}")"
+        case "${_real_item}" in
+            "${_real_wg}"|"${_real_wg}"/*) ;;
+            *)
+                _targets="$(printf '%s\n%s' "${_targets}" "${_real_item}")"
+                ;;
+        esac
+    done
+
+    _targets="$(_trim "${_targets}")"
+    if [ -z "${_targets}" ]; then
+        debug "Резервное копирование пропущено: файлы конфигурации ещё не созданы."
+        debug "_backup_configs END ==========================================="
+        return 0
+    fi
+
+    if [ -n "${dry_run}" ] && [ "${dry_run}" != "0" ]; then
+        prefix_msg_line='DRY_RUN ::' msg_color="${PURPLE}" msg "Создать резервную копию в '${_bkp_file}'"
+        debug "_backup_configs END ==========================================="
+        return 0
+    fi
+
+    local _old_umask
+    _old_umask="$(umask)"
+    umask 077
+    mkdir -p "${_bkp_dir}"
+    chmod 0700 "${_bkp_dir}"
+
+    local OLD_IFS="$IFS"
+    IFS='
+'
+    set -f
+    # shellcheck disable=SC2086
+    set -- $_targets
+    set +f
+    IFS="$OLD_IFS"
+
+        local _excl_file
+    _excl_file="$(mktemp)"
+    {
+        printf "%s\n" "${_bkp_dir}"
+        printf "%s\n" "$(basename "${_bkp_dir}")"
+        printf "*.tmp.*\n"
+    } > "${_excl_file}"
+
+
+    if tar -X "${_excl_file}" -czf "${_bkp_file}" "$@" >/dev/null 2>&1; then
+        rm -f "${_excl_file}"
+        chmod 0600 "${_bkp_file}"
+        umask "${_old_umask}"
+        msg "Создана резервная копия: ${_bkp_file}"
+
+        # Ротация старых бэкапов (оставляем последние _bkp_keep штук)
+        if _validate_int "${_bkp_keep}" && [ "${_bkp_keep}" -gt 0 ] 2>/dev/null; then
+            # shellcheck disable=SC2012
+            ls -1t "${_bkp_dir}"/backup_"${name_service}"_*.tar.gz 2>/dev/null | awk -v keep="${_bkp_keep}" 'NR > keep' | while IFS= read -r _old_bkp; do
+                [ -n "${_old_bkp}" ] && rm -f "${_old_bkp}"
+            done
+        fi
+
+        debug "_backup_configs END ==========================================="
+        return 0
+    else
+        rm -f "${_bkp_file}" "${_excl_file}"
+        umask "${_old_umask}"
+        err "Ошибка при создании резервной копии '${_bkp_file}'"
+        debug "_backup_configs END ==========================================="
+        return 1
+    fi
 }
 
 set_var() {
@@ -328,41 +434,6 @@ _format_pipe_cmd() {
     fi
     sh -c "printf '%s' \"${safe_cmd}\"" _ "$@"
 }
-
-# #
-# exec_cmd() {
-#     if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
-#         "$@" > /dev/null 2>&1
-#         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
-#         # if [ "$is_debug" = "0" ]; then
-#         #     "$@" > /dev/null 2>&1
-#         # else
-#         #     printf "${GREEN}" >&2
-#         #     "$@" >&2
-#         #     printf "${NC}" >&2
-#         # fi
-#     else
-#         local ttt="$@"
-#         ttt=$(echo "$ttt" | sed -E 's/^([^ ]*).*\s([^ ]*)\s*$/\1..\2/')
-#         printf "${PURPLE}Выполнить команду: '${ttt}'${NC}\n" 1>&2
-#     fi
-# }
-
-# #
-# exec_cmd_with_result() {
-#     local res=''
-#     # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-#     if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
-#         res=$("$@")
-#         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
-#         # debug "${res}"
-#     else
-#         local ttt="$@"
-#         ttt=$(echo "$ttt" | sed -E 's/^([^ ]*).*\s([^ ]*)\s*$/\1..\2/')
-#         printf "${PURPLE}Выполнить команду: '${ttt}'${NC}\n" 1>&2
-#     fi
-#     printf "%s" "${res}"
-# }
 
 ##
 # USAGE:
@@ -631,27 +702,20 @@ parse_options() {
             fi
         fi
     done
-    # set -f
-    # # Сохраняем исходный IFS
-    # local OLD_IFS="$IFS"
-    # IFS=';'
-    # # shellcheck disable=SC2086
-    # set -- $args  # устанавливаем позиционные параметры
-    # IFS="$OLD_IFS"  # восстанавливаем IFS
-    # set +f
-    # # разбить строку на части, разделитель ';' и распарсить полученные параметры
-    # for part in "$@"; do
-    #     # убрать пробелы - аналог trim
-    #     part="$(_trim "$part")"
-    #     if [ -n "$part" ]; then
-    #         if ! parse_option "$part" "$_prefix" "$allowed_list" > /dev/null; then
-    #             res=1
-    #         fi
-    #     fi
-    # done
     debug "parse_options END ====================================="
     # shellcheck disable=SC2086
     return $res
+}
+
+# Обновление индексов репозиториев (один раз за запуск скрипта)
+_update_pkg_index() {
+    [ "${_pkg_index_updated}" = "1" ] && return 0
+    if [ "${OS}" = "alpine" ]; then
+        pipe_verbose=1 exec_pipe 'apk update'
+    elif [ "${OS}" = "debian" ] || [ "${OS}" = "ubuntu" ]; then
+        pipe_verbose=1 exec_pipe 'apt-get -y update'
+    fi
+    _pkg_index_updated=1
 }
 
 # Установка пакетов из списка
@@ -670,8 +734,15 @@ install_packages() {
     if [ -n "${ttt}" ]; then
         debug "install_packages, os_data: ${os_data}"
         if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ] ; then
-            local _cmd_='apt-get install -y'
+            # Если локальный кэш списков пакетов пуст — обновляем индексы, иначе apt-get install не найдет пакеты
+            if [ -z "$(ls -A /var/lib/apt/lists 2>/dev/null)" ]; then
+                _update_pkg_index
+            fi
+            local _cmd_='DEBIAN_FRONTEND=noninteractive apt-get install -y'
         elif [ "${OS}" = 'alpine' ]; then
+            if [ -z "$(ls -A /var/cache/apk 2>/dev/null)" ] && [ ! -f /lib/apk/db/scripts.tar ]; then
+                _update_pkg_index
+            fi
             local _cmd_='apk add'
         else
             local _cmd_=''
@@ -732,10 +803,11 @@ get_name_conf_file_wg() {
 restart_wg() {
     debug "restart_wg BEGIN ==================================="
     local _srv="$(get_name_sys_service)"
-    if [ -z "${1}" ]; then
-        local _cmd="restart"
-    else
-        local _cmd="${1}"
+    local _cmd="${1:-restart}"
+    if [ "${name_service}" = "awg" ] && [ "${_cmd}" != "stop" ]; then
+        if ! lsmod | grep -q '^amneziawg'; then
+            pipe_verbose=1 exec_pipe 'modprobe amneziawg'
+        fi
     fi
     if [ -n "${_srv}" ]; then
         pipe_verbose=1 exec_pipe 'service $1 $2' "${_srv}" "${_cmd}"
@@ -992,9 +1064,42 @@ get_item_str() {
     return 0
 }
 
+# Пересборка модуля ядра amneziawg через DKMS (актуально после обновления ядра в Debian/Ubuntu)
+_rebuild_awg_dkms() {
+    [ "${name_service}" != "awg" ] && return 0
+    if [ "${OS}" != "debian" ] && [ "${OS}" != "ubuntu" ]; then
+        return 0
+    fi
+    command -v dkms >/dev/null 2>&1 || return 0
+
+    # Узнаем версию модуля amneziawg, зарегистрированную в DKMS
+    local _awg_ver
+    _awg_ver="$(dkms status 2>/dev/null | sed -En 's|^amneziawg[/, ]+([^,: ]+).*|\1|p' | head -n 1)"
+    [ -z "${_awg_ver}" ] && return 0
+
+    debug "Пересборка модуля ядра amneziawg/${_awg_ver} через DKMS..."
+    # Убедимся, что стоят заголовки для текущего и мета-пакет для новейшего ядра
+    local _arch
+    _arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+    pipe_verbose=1 exec_pipe 'DEBIAN_FRONTEND=noninteractive apt-get install -y "linux-headers-$1" "linux-headers-$2"' "$(uname -r)" "${_arch}"
+
+    # Пересобираем модуль для всех ядер, присутствующих в /lib/modules
+    local _kdir _kver
+    for _kdir in /lib/modules/*; do
+        [ -d "${_kdir}" ] || continue
+        _kver="$(basename "${_kdir}")"
+        pipe_verbose=1 exec_pipe 'dkms install -m amneziawg -v "$1" -k "$2" --force' "${_awg_ver}" "${_kver}"
+    done
+
+    # Подгружаем модуль в текущее ядро (если его ещё нет)
+    if ! lsmod | grep -q '^amneziawg'; then
+        pipe_verbose=1 exec_pipe 'modprobe amneziawg'
+    fi
+}
+
 # Начальная инициализация перед выполнением скриптом основной части
 # shellcheck disable=SC2120
-init_os() {
+o_init_os() {
     debug "init_os BEGIN ==============================="
     debug "init_os args: $*"
     local os_data="$(check_os 2)"
@@ -1024,6 +1129,45 @@ init_os() {
         printf "${GREEN}"
         pipe_verbose=1 exec_pipe 'apt-get -y update'
         printf "${NC}"
+    fi
+    debug "init_os END ================================="
+}
+
+# shellcheck disable=SC2120
+init_os() {
+    debug "init_os BEGIN ==============================="
+    debug "init_os args: $*"
+    local os_data="$(check_os 2)"
+    local _os_="$(get_item_str "${os_data}" "id")"
+    OS="${_os_}"
+    VERSION_ID="$(get_item_str "${os_data}" "version_id")"
+
+    # Полное обновление пакетов выполняем ТОЛЬКО при наличии флага --update-pkg
+    if [ "${update_pkg}" = "1" ]; then
+        _update_pkg_index
+        if [ "${OS}" = "alpine" ]; then
+            pipe_verbose=1 exec_pipe 'apk upgrade'
+        elif [ "${OS}" = "debian" ] || [ "${OS}" = "ubuntu" ]; then
+            pipe_verbose=1 exec_pipe 'DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" upgrade'
+            _rebuild_awg_dkms
+        fi
+    fi
+
+    if [ "${OS}" = "alpine" ]; then
+        local list_packet=''
+        if ! apk list --installed 2>/dev/null | grep -q coreutils; then
+            list_packet='coreutils'
+        fi
+        if ! command -v virt-what >/dev/null 2>&1; then
+            list_packet="${list_packet} virt-what"
+        fi
+        if ! sed --version >/dev/null 2>&1; then
+            list_packet="${list_packet} sed"
+        fi
+        list_packet="$(_trim "${list_packet}")"
+        if [ -n "${list_packet}" ]; then
+            install_packages "${list_packet}"
+        fi
     fi
     debug "init_os END ================================="
 }
@@ -1895,9 +2039,12 @@ wg_install() {
     # shellcheck disable=SC2235
     if [ "${OS}" = 'ubuntu' ] || ([ "${OS}" = 'debian' ] && [ "${VERSION_ID}" -gt "10" ]); then
         if [ "${name_service}" = "awg" ]; then
-            install_packages amneziawg amneziawg-tools iptables systemd-resolved qrencode ipcalc
+            local _arch
+            _arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+            install_packages "linux-headers-$(uname -r)" "linux-headers-${_arch}" dkms amneziawg amneziawg-tools iptables nftables systemd-resolved qrencode ipcalc
+            _rebuild_awg_dkms
         else
-            install_packages wireguard iptables systemd-resolved qrencode ipcalc
+            install_packages wireguard iptables nftables systemd-resolved qrencode ipcalc
         fi
     elif [ "${OS}" = 'alpine' ]; then
         install_packages wireguard-tools iptables libqrencode-tools ipcalc
@@ -2759,6 +2906,7 @@ main() {
         show_help
         exit 1
     fi
+    # Разбор аргументов
     local _a_file_params=""
     local _a_file_config=""
     local _a_path_out=""
@@ -2770,6 +2918,8 @@ main() {
     local _a_name_service=""
     local _a_option=""
     local arg2test=""
+    local no_backup=0
+
     while [ ${#} -gt 0 ]; do
         case "${1}" in
             -c | --config)
@@ -2874,6 +3024,12 @@ main() {
                 parse_options "$_a_option" "ARG_"
                 shift
             ;;
+            -U | --update-pkg)
+                update_pkg=1
+            ;;
+            -B | --no-backup)
+                no_backup=1
+            ;;
             *)
                 if [ ! "$cmd" = "test" ]; then
                     err "Неверный параметр: ${1}"
@@ -2885,6 +3041,11 @@ main() {
         esac
         shift 1
     done
+    debug "Инициализация...\n"
+
+    update_pkg="${update_pkg:-0}"
+    is_update_file_args="${is_update_file_args:-0}"
+    local _def_path_wg="/etc/wireguard"
 
     # Тестирование
     #shellcheck disable=2086
@@ -2893,9 +3054,30 @@ main() {
         return $?
     fi
 
-    # Установить пакеты, требующиеся для работы скрипта, отладочных сообщений нет совсем
-    # установятся они до инициализации аргументов
-    debug "Инициализация...\n"
+    # Синхронизируем аргументы и файл сохраненных аргументов
+    file_args="$(_add_current_dot "${file_args}")"
+    mkdir -p "$(dirname "${file_args}")" > /dev/null
+    if [ -f "${file_args}" ]; then
+        # shellcheck source=/dev/null
+        . "${file_args}"
+    fi
+    ### name_service
+    name_service="${_a_name_service:-${name_service:-wg}}"
+    [ "${name_service}" = "awg" ] && _def_path_wg="/etc/amnezia/amneziawg"
+
+    # Блокируем install и prepare для awg на Alpine Linux
+    # if [ "${name_service}" = "awg" ] && { [ "${cmd}" = "install" ] || [ "${cmd}" = "prepare" ]; }; then
+    if [ "${name_service}" = "awg" ] && { [ "${cmd}" = "install" ]; }; then
+        local _chk_os
+        _chk_os="$(get_item_str "$(check_os 2)" "id")"
+        if [ "${_chk_os}" = "alpine" ]; then
+            err "Установка и настройка сервиса AmneziaWG (awg) на Alpine Linux не поддерживается."
+            err "Используйте Debian/Ubuntu или выберите стандартный WireGuard (-s wg)."
+            exit 1
+        fi
+    fi
+
+    # Установить пакеты, требующиеся для работы скрипта
     # local r="$(check_os 2)"
     # проверка $cmd, что это не client, для client нет смысла в init_os
     if [ "${cmd}" != "client" ]; then
@@ -2907,20 +3089,11 @@ main() {
             init_os
         fi
     fi
-    debug "Инициализация закончилась...\n"
 
-    is_update_file_args="${is_update_file_args:-0}"
-    file_args="$(_add_current_dot "${file_args}")"
-    mkdir -p "$(dirname "${file_args}")" > /dev/null
-    if [ -f "${file_args}" ]; then
-        # shellcheck source=/dev/null
-        . "${file_args}"
-    fi
+    debug "Инициализация закончилась...\n"
 
     ### Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
     ### path_wg
-    local _def_path_wg="/etc/wireguard"
-    [ "${_a_name_service}" = "awg" ] && _def_path_wg="/etc/amnezia/amneziawg"
     local _a_path_wg="$(realpath -m "$(_add_current_dot "${_a_path_wg:-${path_wg:-${_def_path_wg}}}")")"
     set_var path_wg "${path_wg}" "${_a_path_wg}"
     ### file_config
@@ -2929,8 +3102,6 @@ main() {
     # 2-й вариант, относительный --config клеится к path_wg, как params.conf
     temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_file_config:-${file_config:-$VARS_FOR_INSTALL}}")")"
     _a_file_config="$(realpath -m "${temp_path}")"
-    ### name_service
-    _a_name_service="${_a_name_service:-${name_service:-wg}}"
     ### file_params
     local temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_file_params:-${file_params:-$VARS_PARAMS}}")")"
     local _a_file_params="$(realpath -m "${temp_path}")"
@@ -2943,7 +3114,6 @@ main() {
     local _a_file_rules_firewall="$(_add_current_dot "${_a_file_rules_firewall:-./iptables/default-iptables.rules}")"
     set_var keepalive "0" "${keepalive}"
     set_var file_config "${file_config}" "${_a_file_config}"
-    set_var name_service "${name_service}" "${_a_name_service}"
     set_var file_params "${file_params}" "${_a_file_params}"
     set_var file_hand_params "${file_hand_params}" "${_a_file_hand_params}"
     set_var path_out "${path_out}" "${_a_path_out}"
@@ -3020,6 +3190,7 @@ main() {
     debug "list_all____________: ${list_all}"
     debug "keepalive___________: ${keepalive}"
     debug "name_service________: ${name_service}"
+    debug "update_pkg__________: ${update_pkg}"
 
     # создать каталоги
     local path_file_params="$(dirname "${file_params}")"
@@ -3065,6 +3236,16 @@ main() {
     debug "INST_SERVER_WG_IPV6_MASK____: ${INST_SERVER_WG_IPV6_MASK}"
     # INST_CLIENT_DNS
 
+    # Автоматическое резервное копирование перед изменяющими командами (отключается через --no-backup)
+    if [ "${no_backup}" != "1" ]; then
+        if [ "${cmd}" != "client" ] || { [ "${action}" != "list" ] && [ "${action}" != "l" ] && [ "${action}" != "count" ] && [ "${action}" != "c" ]; }; then
+            if ! _backup_configs; then
+                err "Прерывание работы из-за ошибки резервного копирования (используйте --no-backup для пропуска)."
+                return 1
+            fi
+        fi
+    fi
+
     case "$cmd" in
         "install")
             # Проверить что из под root и в противном случае прервать выполнение
@@ -3072,7 +3253,7 @@ main() {
             # Проверить что выполняется в поддерживаемой OS, в противном случае прервать выполнение
             if ! check_os > /dev/null ; then
                 err "Прервать выполнение: ОС не поддерживается" >&2
-                exit 1
+                return 1
             fi
             local os_data="$(check_os)"
             ID="$(get_item_str "${os_data}" 'id')"
@@ -3094,7 +3275,7 @@ main() {
                 . "${file_params}"
             else
                 err "Файл параметров '${file_params}' отсутствует! Выполните команду install."
-                exit 1
+                return 1
             fi
             # заменить переменные соответсвующими значениями переданными через аргументы командной строки, если они есть
             # WIREGUARD SERVER IPv4/MASK
@@ -3139,6 +3320,8 @@ main() {
 #### Начало скрипта ####
 ########################
 
+update_pkg=0
+
 main "$@"
 
-exit
+exit $?
