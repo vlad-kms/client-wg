@@ -192,6 +192,10 @@ warn() {
     msg_color="${DCYAN}" prefix_msg_line="${prefix_msg_line:-WARN ::}" msg "$@"
 }
 
+info(){
+    msg_color="${DORANGE}" prefix_msg_line="${prefix_msg_line:-INFO ::}" msg "$@"
+}
+
 show_help() {
     # -a -c -d -e -f -h -i -k -l -n -o -p -r -s -u -w -x -6
     # -b -g -j -m -q -t -v -y -z 
@@ -270,6 +274,18 @@ show_help() {
     msg "    -x, --allow-lxc            - флаг, что не блокировать установку WIREGUARD в контейнеры и VM LXD"
     msg "    -B  --no-backup            - отключить автоматическое резервное копирование конфигов перед изменением"
     msg " "
+}
+
+# Возвращает доступную утилиту для генерации ключей (приоритет: $name_service -> wg)
+_get_key_tool() {
+    if [ -n "${name_service}" ] && command -v "${name_service}" >/dev/null 2>&1; then
+        printf "%s" "${name_service}"
+        return 0
+    elif command -v wg >/dev/null 2>&1; then
+        printf "%s" "wg"
+        return 0
+    fi
+    return 1
 }
 
 # Резервное копирование конфигураций сервера и клиентов с ротацией старых архивов (включено по умолчанию, отключается --no-backup)
@@ -767,25 +783,27 @@ install_packages() {
 }
 
 # Вернуть имя сервиса в зависимости от OS, $name_service(wg || awg) и имени интерфейса $WG_NIC 
+_get_name_quick_tool() {
+    if [ -z "$1" ]; then return 1; fi
+    printf "%s"  "${name_service}-quick"
+}
+
+# Вернуть имя сервиса в зависимости от OS, $name_service(wg || awg) и имени интерфейса $WG_NIC 
 get_name_sys_service() {
-    debug "get_name_sys_service BEGIN ==================================="
     if [ -z "${OS}" ] || [ -z "${VERSION_ID}" ]; then
         local os_data="$(check_os 2)"
         OS="$(get_item_str "${os_data}" 'id')"
     fi
-    local _sn='wg-quick'
-    # shellcheck disable=SC2154
-    if [ "${name_service}" = 'awg' ]; then
-        local _sn='awg-quick'
+    # имя утилиты
+    local _sh=""
+    if _sn="$(_get_name_quick_tool "${name_service}")"; then
+        if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ]; then
+            local _sn="${_sn}@${SERVER_WG_NIC}"
+        elif [ "${OS}" = 'alpine' ]; then
+            local _sn="${_sn}.${SERVER_WG_NIC}"
+        fi
     fi
-    if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ]; then
-        local _sn="${_sn}@${SERVER_WG_NIC}"
-    elif [ "${OS}" = 'alpine' ]; then
-        local _sn="${_sn}.${SERVER_WG_NIC}"
-    fi
-    debug "get_name_sys_service result: ${_sn}"
     printf "%s\n" "$_sn"
-    debug "get_name_sys_service END ====================================="
 }
 
 # $1 -  имя интерфейса WG (AWG. Если пустой,
@@ -801,7 +819,6 @@ get_name_conf_file_wg() {
 # $1 - команда (start|stop...)
 # shellcheck disable=SC2120
 restart_wg() {
-    debug "restart_wg BEGIN ==================================="
     local _srv="$(get_name_sys_service)"
     local _cmd="${1:-restart}"
     if [ "${name_service}" = "awg" ] && [ "${_cmd}" != "stop" ]; then
@@ -812,7 +829,6 @@ restart_wg() {
     if [ -n "${_srv}" ]; then
         pipe_verbose=1 exec_pipe 'service $1 $2' "${_srv}" "${_cmd}"
     fi
-    debug "restart_wg END ====================================="
 }
 
 # Проверить что первый символ в строке, заданной в 1-ом аргументе, это символ, который задан во 2-ом аргументе
@@ -1192,19 +1208,19 @@ check_virt() {
     local v_lxc="$(_trim "$(echo "${VIRT}" | sed -En 's/.*( lxc ).*/\1/p')")" # | sed -n 's/^[[:space:]]*//; s/[[:space:]]*$//p')"
     debug "v_lxc: =${v_lxc}="
     if [ -n "${v_lxc}" ]; then
+        info \
+            "LXC не поддерживается." \
+            "Технически WireGuard может работать в контейнере LXC," \
+            "но есть проблемы с модулями ядра и с настройкой Wireguard в контейнере."
         if [ -z "${allow_lxc}" ] || [ "${allow_lxc}" -eq "0" ]; then
-            err "LXC не поддерживается."
-            err "Технически WireGuard может работать в контейнере LXC,"
-            err "но есть проблемы с модулями ядра и с настройкой Wireguard в контейнере."
-            err "Поэтому не заморачиваемся и пока не реализовано."
-            err "Если хотите проигнорировать это условие и установить WIREGUARD в контейнер LXD используйте аргумент --allow-lxc (-x)."
+            err \
+                "На данный момент режим игнорирования этой ситуации выключен и работа скрипта прервется." \
+                "Если хотите проигнорировать это условие и установить WIREGUARD в контейнер LXD используйте аргумент --allow-lxc (-x)."
             exit 1
         else
-            msg "LXC не поддерживается."
-            msg "Технически WireGuard может работать в контейнере LXC,"
-            msg "но есть проблемы с модулями ядра и с настройкой Wireguard в контейнере."
-            msg "Включен режим игнорирования этой ситуации и работа продолжится на Ваш страх и риск."
-            msg "Чтобы выключить данный режим НЕ используйте аргумент --allow-lxc (-x)."
+            info \
+                "Включен режим игнорирования этой ситуации и работа продолжится на Ваш страх и риск." \
+                "Чтобы выключить данный режим НЕ используйте аргумент --allow-lxc (-x)."
         fi
     fi
     debug "check_virt END ====================="
@@ -1273,7 +1289,7 @@ _join_path() {
         local first="$(_rtrim "$1" '/')"
         local res="${first}/${2}"
     else
-        msg "Нельзя соединить каталоги $1 и $2, так как 2-й каталог является абсолютным"
+        warn "Нельзя соединить каталоги $1 и $2, так как 2-й каталог является абсолютным"
         local res="${2}"
     fi
     printf "%s" "${res}"
@@ -1716,8 +1732,9 @@ _print_awg_params() {
                 fi
                 _val="$(get_item_str "$(get_value_hand_param "${_var}" "${_def_val}")" "${_var}")"
                 if [ "${_val}" = "@@GENKEY@@" ]; then
-                    if command -v "${name_service}" >/dev/null 2>&1; then
-                        _val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
+                    local _key_tool
+                    if _key_tool="$(_get_key_tool)"; then
+                        _val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${_key_tool}" "genkey")"
                     else
                         _val=""
                     fi
@@ -1739,8 +1756,9 @@ _print_awg_params() {
                 fi
                 _val="$(get_item_str "$(get_value_hand_param "${_var}" "${_inst_val}")" "${_var}")"
                 if [ "${_val}" = "@@GENKEY@@" ]; then
-                    if command -v "${name_service}" >/dev/null 2>&1; then
-                        _val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
+                    local _key_tool
+                    if _key_tool="$(_get_key_tool)"; then
+                        _val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${_key_tool}" "genkey")"
                     else
                         _val=""
                     fi
@@ -1799,27 +1817,26 @@ wg_prepare_file_config() {
     #     # INST_SERVER_PRIV_KEY="$ARG_SERVER_PRIV_KEY"
     #     INST_SERVER_PRIV_KEY="$(get_item_str "$(get_value_hand_param 'SERVER_PRIV_KEY')" 'SERVER_PRIV_KEY')"
     # fi
+    # WIREGUARD(AMNEZIAWG) SERVER PRIVATE KEY
     INST_SERVER_PRIV_KEY="$(get_item_str "$(get_value_hand_param 'SERVER_PRIV_KEY')" 'SERVER_PRIV_KEY')"
+    local _key_tool=""
+    _key_tool="$(_get_key_tool)" || _key_tool=""
     if [ -z "$INST_SERVER_PRIV_KEY" ]; then
-        # shellcheck disable=SC2154
-        if command -v "$name_service" > /dev/null 2>&1; then
-            # WIREGUARD SERVER PRIVATE KEY
-            local _priv_key="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
+        if [ -n "${_key_tool}" ]; then
+            local _priv_key="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${_key_tool}" "genkey")"
         else
-            # WIREGUARD SERVER PRIVATE KEY
             local _priv_key=""
         fi
     else
-        # WIREGUARD SERVER PRIVATE KEY
         local _priv_key="$INST_SERVER_PRIV_KEY"
     fi
     _esc_val="$(_escape_sq "${_priv_key}")"
     s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PRIV_KEY='${_esc_val}'")"
-    # WIREGUARD SERVER PUBLIC KEY
+    # WIREGUARD(AMNEZIAWG) SERVER PUBLIC KEY
     local _pub_key=''
-    if [ -n "${_priv_key}" ]; then
-        local _pub_key="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
-    fi
+    if [ -n "${_priv_key}" ] && [ -n "${_key_tool}" ]; then
+        local _pub_key="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "${_key_tool}")"
+    fi    
     _esc_val="$(_escape_sq "${_pub_key}")"
     s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PUB_KEY='${_esc_val}'")"
     # FIRST DNS FOR CLIENT 
@@ -2002,9 +2019,9 @@ wg_install() {
         INST_SERVER_PORT=$(_question "Порт сервера wireguard" "${DEF_SERVER_PORT}")
     fi
     # Private key сервера
-    # INST_SERVER_PRIV_KEY=wireguatd private key
+    # INST_SERVER_PRIV_KEY=<wireguard private key>
     # Public key сервера
-    # INST_SERVER_PUB_KEY=wireguatd public key
+    # INST_SERVER_PUB_KEY=<wireguard public key>
     # DNS первый для клиента
     if [ -z "${INST_CLIENT_DNS}" ]; then
         INST_CLIENT_DNS=$(_question "Первый DNS для клиентов" "${DEF_CLIENT_DNS}")
@@ -2035,9 +2052,28 @@ wg_install() {
     fi
     debug "INST_CLIENT_DNS: ${INST_CLIENT_DNS}"
     debug "INST_ALLOWED_IPS: ${INST_ALLOWED_IPS}"
-    # установка WIREGUARD
+
+    # TODO удлить после тестов
+    # # установка WIREGUARD
+    # # shellcheck disable=SC2235
+    # if [ "${OS}" = 'ubuntu' ] || ([ "${OS}" = 'debian' ] && [ "${VERSION_ID}" -gt "10" ]); then
+    #     if [ "${name_service}" = "awg" ]; then
+    #         local _arch
+    #         _arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+    #         install_packages "linux-headers-$(uname -r)" "linux-headers-${_arch}" dkms amneziawg amneziawg-tools iptables nftables systemd-resolved qrencode ipcalc
+    #         _rebuild_awg_dkms
+    #     else
+    #         install_packages wireguard iptables nftables systemd-resolved qrencode ipcalc
+    #     fi
+    # elif [ "${OS}" = 'alpine' ]; then
+    #     install_packages wireguard-tools iptables libqrencode-tools ipcalc
+    #     # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
+    #     # INST_CLIENT_DNS=
+    # fi
+
+    # установка WIREGUARD / AMNEZIAWG
     # shellcheck disable=SC2235
-    if [ "${OS}" = 'ubuntu' ] || ([ "${OS}" = 'debian' ] && [ "${VERSION_ID}" -gt "10" ]); then
+    if [ "${OS}" = 'ubuntu' ]; then
         if [ "${name_service}" = "awg" ]; then
             local _arch
             _arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
@@ -2046,54 +2082,71 @@ wg_install() {
         else
             install_packages wireguard iptables nftables systemd-resolved qrencode ipcalc
         fi
+    elif [ "${OS}" = 'debian' ] && [ "${VERSION_ID}" -gt "10" ]; then
+        if [ "${name_service}" = "awg" ]; then
+            warn "Автоматическая установка пакетов AmneziaWG на Debian пропущена."
+            warn "Для установки модуля ядра и утилит AmneziaWG воспользуйтесь скриптом автоустановки от bivlked."
+            # Ставим wireguard-tools (для генерации ключей через wg) и общие зависимости
+            install_packages wireguard-tools iptables nftables systemd-resolved qrencode ipcalc
+        else
+            install_packages wireguard iptables nftables systemd-resolved qrencode ipcalc
+        fi
     elif [ "${OS}" = 'alpine' ]; then
+        if [ "${name_service}" = "awg" ]; then
+            warn "Автоматическая установка пакетов AmneziaWG на Alpine Linux пропущена."
+            warn "Для установки AmneziaWG воспользуйтесь скриптом автоустановки от bivlked."
+        fi
         install_packages wireguard-tools iptables libqrencode-tools ipcalc
         # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
         # INST_CLIENT_DNS=
     fi
-    # Проверить что WireGuard установлен
-    is_wg_install=$(command -v "$name_service")
-    if [ -z "${is_wg_install}" ]; then
-        err "WireGuard не установлен. Отсутствует команда 'wg'."
-        err "Проверьте вывод программы установки на наличие ошибок."
-        if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-            exit 1
-        else
-            err "В режиме dry-run программа продолжает работу."
-        fi
-    fi
-    # # Make sure the directory exists (this does not seem the be the case on fedora)
-    # mkdir /etc/wireguard >/dev/null 2>&1
-    # Создать приватный и публичный ключи, если их нет
-    if [ -z "${INST_SERVER_PRIV_KEY}" ]; then
-        if [ -z "${is_wg_install}" ]; then
-            # wg не установлен
-            err "Требуется выполнить команду: INST_SERVER_PRIV_KEY=\$\($name_service genkey\)"
-            err "Но WIREGUARD не установлен."
-            if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-                exit 1
-            else
-                err "В режиме dry-run программа продолжает работу."
-            fi
-        else
-            # wg установлен
-            INST_SERVER_PRIV_KEY=$(exec_pipe_with_result '$1 genkey' "$name_service")
-        fi
-    fi
-    if [ -z "${is_wg_install}" ]; then
-        # wg не установлен
-        err "Требуется выполнить команду: INST_SERVER_PUB_KEY=\$\(echo \"${INST_SERVER_PRIV_KEY}\" | $name_service pubkey\)"
-        err "Но WIREGUARD не установлен."
-        if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-            exit 1
-        else
-            err "В режиме dry-run программа продолжает работу."
-        fi
-    else
-        # wg установлен
-        INST_SERVER_PUB_KEY=$(echo "${INST_SERVER_PRIV_KEY}" | "$name_service" pubkey 2>/dev/null)
-    fi
 
+    # Проверить что WireGuard установлен
+    # local is_wg_install="$(command -v "$name_service")"
+    local _key_tool="$(_get_key_tool)" || _key_tool=""
+    if [ -z "${_key_tool}" ]; then
+        if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
+            err "WireGuard (AmneziaWG) не установлен. Отсутствует команда '${name_service}'."
+            err "Проверьте вывод программы установки на наличие ошибок."
+            return 1
+        else
+            warn "WireGuard (AmneziaWG) не установлен. Отсутствует команда '${name_service}'."
+            warn "Проверьте вывод программы установки на наличие ошибок."
+            warn "В режиме dry-run программа продолжает работу."
+        fi
+    fi
+    # Создать приватный ключ, если его нет. Иначе взять из файла --params
+    if [ -z "$INST_SERVER_PRIV_KEY" ]; then
+        if [ -n "${_key_tool}" ]; then
+            INST_SERVER_PRIV_KEY="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${_key_tool}" "genkey")" || INST_SERVER_PRIV_KEY=""
+        else
+            # вдруг переменная не определена, делаем ее пустой строкой
+            INST_SERVER_PRIV_KEY=""
+        fi
+    fi
+    # Создать публичный ключ из $_priv_key
+    if [ -z "${INST_SERVER_PRIV_KEY}" ]; then
+        if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
+            err "WireGuard (AmneziaWG) не установлен. Отсутствует команда '${name_service}'."
+            err "Проверьте вывод программы установки на наличие ошибок."
+            return 1
+        else
+            warn "WireGuard (AmneziaWG) не установлен. Отсутствует команда '${name_service}'."
+            warn "Проверьте вывод программы установки на наличие ошибок."
+            warn "В режиме dry-run программа продолжает работу."
+        fi
+        INST_SERVER_PUB_KEY=""
+    else
+        INST_SERVER_PUB_KEY="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${INST_SERVER_PRIV_KEY}" "${_key_tool}")" || INST_SERVER_PUB_KEY=""
+        if [ -z "${INST_SERVER_PUB_KEY}" ]; then
+            if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
+                err "Не удалось вычислить публичный ключ сервера (INST_SERVER_PUB_KEY)."
+                return 1
+            else
+                warn "Публичный ключ сервера пуст. В режиме dry-run программа продолжает работу."
+            fi
+        fi
+    fi
     # Приоритет MTU при установке: 1) -m -> 2) --option CLIENT_MTU -> 3) INST_CLIENT_MTU из --config -> 4) DEF_CLIENT_MTU (unset)
     # $client_mtu_arg вычисляется в main()
     local _raw_inst_mtu="${client_mtu_arg:-${INST_CLIENT_MTU}}"
@@ -2178,18 +2231,35 @@ wg_install() {
     # имя сервиса
     local _sys_srv
     _sys_srv="$(get_name_sys_service)"
+    local _quick_bin="$(_get_name_quick_tool "$name_service")"
+    debug \
+        "_sys_srv: ${_sys_srv}" \
+        "_quick_bin: ${_quick_bin}"
+    #  Сделать доступным forwarding сетевых пакетов
     if [ "${OS}" = "alpine" ]; then
-        # Подготовить файл сервиса, сделать его стартуемым и запустить сервис
         pipe_verbose=1 exec_pipe 'sysctl -p /etc/sysctl.d/wg.conf'
         pipe_verbose=1 exec_pipe 'rc-update add sysctl'
-        pipe_verbose=1 exec_pipe 'ln -s $1 $2' "/etc/init.d/wg-quick" "/etc/init.d/${_sys_srv}"
-        pipe_verbose=1 exec_pipe 'rc-service $1 start' "${_sys_srv}"
-        pipe_verbose=1 exec_pipe 'rc-update add $1' "${_sys_srv}"
+        # pipe_verbose=1 exec_pipe 'ln -s $1 $2' "/etc/init.d/wg-quick" "/etc/init.d/${_sys_srv}"
+        # pipe_verbose=1 exec_pipe 'rc-service $1 start' "${_sys_srv}"
+        # pipe_verbose=1 exec_pipe 'rc-update add $1' "${_sys_srv}"
+    else
+        pipe_verbose=1 exec_pipe 'sysctl --system'
+        # pipe_verbose=1 exec_pipe 'systemctl enable $1' "${_sys_srv}"
+        # exec_pipe 'systemctl start "$1"' "${_sys_srv}"
+    fi
+    if ! command -v "${_quick_bin}" >/dev/null 2>&1; then
+        warn "Утилита '${_quick_bin}' не найдена. Запуск и автозапуск сервиса '${_sys_srv}' пропущены."
+        warn "После установки AmneziaWG (скриптом от bivlked) включите и запустите сервис вручную."
     else
         # Подготовить файл сервиса, сделать его стартуемым и запустить сервис
-        pipe_verbose=1 exec_pipe 'sysctl --system'
-        pipe_verbose=1 exec_pipe 'systemctl enable $1' "${_sys_srv}"
-        exec_pipe 'systemctl start "$1"' "${_sys_srv}"
+        if [ "${OS}" = "alpine" ]; then
+            pipe_verbose=1 exec_pipe 'ln -s $1 $2' "/etc/init.d/wg-quick" "/etc/init.d/${_sys_srv}"
+            pipe_verbose=1 exec_pipe 'rc-service $1 start' "${_sys_srv}"
+            pipe_verbose=1 exec_pipe 'rc-update add $1' "${_sys_srv}"
+        else
+            pipe_verbose=1 exec_pipe 'systemctl enable $1' "${_sys_srv}"
+            exec_pipe 'systemctl start "$1"' "${_sys_srv}"
+        fi
     fi
 
     # файл hand_params, дополнительные параметры
@@ -2344,7 +2414,9 @@ wg_install() {
         err "    PostDown = <СкриптОчисткиПравилФайервола.sh>"
         err "    .............."
     fi
-    restart_wg
+    if command -v "${_quick_bin}" >/dev/null 2>&1; then
+        restart_wg
+    fi
     debug "wg_install END =============================================="
 }
 
@@ -2452,7 +2524,6 @@ _parse_peers() {
     debug "_parse_peers END =============================================="
 }
 
-# TODO MARK 1
 # Удаляет клиента из конфига
 # $1 - имя клиента (value из '# NAME = value)
 # $2 - файл конфига (awg0.conf, wg0.conf)
@@ -2521,7 +2592,6 @@ _delete_peer_by_name() {
     return $res
 }
 
-# TODO ПОТОМ УДАЛИТЬ КОММЕНТАРИИ
 # Проверить управляется ли клиент данным скриптом, т.е. можно ли удалять этого клиента или обновлять о нем информацию
 # $1 - имя клиента, должно быть точное совпадение
 # $2 - имя файла конфигурации Wireguard
@@ -2536,7 +2606,6 @@ check_can_managed_client() {
     [ -n "$(_parse_peers "${_file_wg}" "managed" "${_name}")" ]
 }
 
-# TODO ПОТОМ УДАЛИТЬ КОММЕНТАРИИ
 # Поиск клиента по имени в файле конфигурации сервера
 # $1 - имя клиента для поиска
 # $2 имя файла настроек сервера ...wg<N>.conf
@@ -2544,7 +2613,6 @@ search_client() {
     check_can_managed_client "$1" "$2"
 }
 
-# TODO ПОТОМ УДАЛИТЬ
 # Удалить файлы настроек для клиента
 # $1 имя клиента
 # $2 имя файла настроек сервера ...wg<N>.conf
@@ -2613,7 +2681,6 @@ client_action() {
             return 1
         fi
         delete_client_config_serv "${_name}" "${_file_wg}"
-        # _delete_peer_by_name "${_name}" "${_file_wg}"
     ;;
     'add')
         # Проверить что передано имя клиента
@@ -2696,10 +2763,14 @@ client_action() {
         dns_list=${dns_list:=${DEF_CLIENT_DNS}}
         debug "client new : dns_list: ${dns_list}"
         # сформировать ключи для клиента
-        local _client_key_priv="$("$name_service" genkey)"
-        local _client_key_pub="$(echo "${_client_key_priv}" | "$name_service" pubkey)"
-        local _client_key_pkey="$("$name_service" genpsk)"
-
+        local _key_tool
+        if ! _key_tool="$(_get_key_tool)"; then
+            err "client add : Не найдена утилита для генерации ключей (${name_service} или wg)."
+            return 1
+        fi
+        local _client_key_priv="$("${_key_tool}" genkey)"
+        local _client_key_pub="$(printf "%s" "${_client_key_priv}" | "${_key_tool}" pubkey)"
+        local _client_key_pkey="$("${_key_tool}" genpsk)"
         # имена файлов конфигурации для клиента
         local clnt_cfg="$(_join_path "${path_out}" "${_name}-client.conf")"
         local serv_cfg="$(_join_path "${path_out}" "${_name}-server.conf")"
@@ -2788,30 +2859,30 @@ client_action() {
         local _ip_client="# IP = ${_address}"
         debug "_name_client: ${_name_client}"
         debug "_ip_client: ${_ip_client}"
-        local l1="$(printf "[Peer]\n")"
-        local l2="$(printf "%s\n" "${_name_client}")"
-        local l3="$(printf "%s\n" "${_ip_client}")"
-        local l4="$(printf "PublicKey = %s\n" "${_client_key_pub}")"
-        local l5="$(printf "PresharedKey = %s\n" "${_client_key_pkey}")"
-        local l6="$(printf "AllowedIPs = %s\n" "${_allowed_ips_srv}")"
+        local l1="$(printf "[Peer]")"
+        local l2="$(printf "%s" "${_name_client}")"
+        local l3="$(printf "%s" "${_ip_client}")"
+        local l4="$(printf "PublicKey = %s" "${_client_key_pub}")"
+        local l5="$(printf "PresharedKey = %s" "${_client_key_pkey}")"
+        local l6="$(printf "AllowedIPs = %s" "${_allowed_ips_srv}")"
         {
-            printf "%s" "${l1}"
-            printf "%s" "${l2}"
-            printf "%s" "${l3}"
-            printf "%s" "${l4}"
-            printf "%s" "${l5}"
-            printf "%s" "${l6}"
+            printf "%s\n" "${l1}"
+            printf "%s\n" "${l2}"
+            printf "%s\n" "${l3}"
+            printf "%s\n" "${l4}"
+            printf "%s\n" "${l5}"
+            printf "%s\n" "${l6}"
         } >  "${serv_cfg}"
         # shellcheck disable=2154
         # теперь все тоже самое записать в файл конфигурации для сервера $_file_wg
         if _can_modify_server_conf; then
             {
-                printf "%s" "${l1}"
-                printf "%s" "${l2}"
-                printf "%s" "${l3}"
-                printf "%s" "${l4}"
-                printf "%s" "${l5}"
-                printf "%s" "${l6}"
+                printf "%s\n" "${l1}"
+                printf "%s\n" "${l2}"
+                printf "%s\n" "${l3}"
+                printf "%s\n" "${l4}"
+                printf "%s\n" "${l5}"
+                printf "%s\n" "${l6}"
             } >> "${_file_wg}"
         else
             prefix_msg_line='DRY_RUN ::' msg_color="${PURPLE}" msg "Добавление пира '${_name}' в '${_file_wg}'"
@@ -3065,17 +3136,18 @@ main() {
     name_service="${_a_name_service:-${name_service:-wg}}"
     [ "${name_service}" = "awg" ] && _def_path_wg="/etc/amnezia/amneziawg"
 
-    # Блокируем install и prepare для awg на Alpine Linux
-    # if [ "${name_service}" = "awg" ] && { [ "${cmd}" = "install" ] || [ "${cmd}" = "prepare" ]; }; then
-    if [ "${name_service}" = "awg" ] && { [ "${cmd}" = "install" ]; }; then
-        local _chk_os
-        _chk_os="$(get_item_str "$(check_os 2)" "id")"
-        if [ "${_chk_os}" = "alpine" ]; then
-            err "Установка и настройка сервиса AmneziaWG (awg) на Alpine Linux не поддерживается."
-            err "Используйте Debian/Ubuntu или выберите стандартный WireGuard (-s wg)."
-            exit 1
-        fi
-    fi
+# TODO потом псоле провенрок удалить
+    # # Блокируем install и prepare для awg на Alpine Linux
+    # # if [ "${name_service}" = "awg" ] && { [ "${cmd}" = "install" ] || [ "${cmd}" = "prepare" ]; }; then
+    # if [ "${name_service}" = "awg" ] && { [ "${cmd}" = "install" ]; }; then
+    #     local _chk_os
+    #     _chk_os="$(get_item_str "$(check_os 2)" "id")"
+    #     if [ "${_chk_os}" = "alpine" ]; then
+    #         err "Установка и настройка сервиса AmneziaWG (awg) на Alpine Linux не поддерживается."
+    #         err "Используйте Debian/Ubuntu или выберите стандартный WireGuard (-s wg)."
+    #         exit 1
+    #     fi
+    # fi
 
     # Установить пакеты, требующиеся для работы скрипта
     # local r="$(check_os 2)"
