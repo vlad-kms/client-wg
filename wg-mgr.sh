@@ -8,10 +8,7 @@
 # shellcheck disable=SC2317
 
 # TODO FEACHER Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
-# TODO FEACHER Сделать, чтобы аргументы можно было передавать и <argname> <valname>, и <argname>=<valname>
 # TODO FEACHER пересмотреть функции check ip, get ip что-то не нравится, можно улучшить
-# TODO FEACHER предусмотреть аргумент --update-pkg и только при наличии этого флага запускать apt update, apt upgrade
-# TODO FEACHER предусмотреть аргумент --backup и при наличии этого флага перед началом работы скрипта делать резервирование конфигов (сервера и клиентов)
 
 # shellcheck disable=SC2034
 NC='\033[0m'
@@ -79,9 +76,6 @@ NAME_PARAMS_OBFUSCATION_CLIENT='Jc Jmin Jmax I1 I2 I3 I4 I5 ContentPaddingAdditi
 NAME_PARAMS_OBFUSCATION_LOCAL='RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts'
 ALL_AWG_DIRECTIVES="${NAME_PARAMS_OBFUSCATION_COMMON} ${NAME_PARAMS_OBFUSCATION_CLIENT} ${NAME_PARAMS_OBFUSCATION_LOCAL}"
 # значения обфускации по умолчанию. Рабочий набор параметров (с маскировкой под QUIC)
-DEF_AWG_Jc=5
-DEF_AWG_Jmin=64
-DEF_AWG_Jmax=512
 DEF_AWG_S1=42
 DEF_AWG_S2=88
 DEF_AWG_S3=31
@@ -90,15 +84,20 @@ DEF_AWG_H1=1482910452
 DEF_AWG_H2=2819401283
 DEF_AWG_H3=3591028471
 DEF_AWG_H4=1928374655
+DEF_AWG_HeaderProtectionKey=''
+DEF_AWG_RandomTrailers=on
+
+DEF_AWG_Jc=5
+DEF_AWG_Jmin=64
+DEF_AWG_Jmax=512
 DEF_AWG_I1='<b 0xc00000000108><r 16><b 0x00010000><r 64>'
 DEF_AWG_I2=''
 DEF_AWG_I3=''
 DEF_AWG_I4=''
 DEF_AWG_I5=''
-DEF_AWG_HeaderProtectionKey=''
-DEF_AWG_RandomTrailers=on
-DEF_AWG_DisableCookies=on
 DEF_AWG_ContentPaddingAddition=''
+DEF_AWG_DisableCookies=on
+
 DEF_AWG_RekeyAfterTime=''
 DEF_AWG_RekeyTimeout=''
 DEF_AWG_RejectAfterTime=''
@@ -148,11 +147,6 @@ msg() {
                 *=*)
                     name="${str%%=*}"
                     value="${str#*=}"
-                    if [ -n "$value" ]; then
-                        str="$name=${str_hid}"
-                    else
-                        str="$name"
-                    fi
                 ;;
                 *)
                     name="${str}"
@@ -274,6 +268,63 @@ show_help() {
     msg "    -x, --allow-lxc            - флаг, что не блокировать установку WIREGUARD в контейнеры и VM LXD"
     msg "    -B  --no-backup            - отключить автоматическое резервное копирование конфигов перед изменением"
     msg " "
+}
+
+# helper для опеделения bool значения
+# • "" (пусто) -> 1 (FALSE)
+# • "0", "-0", "000" -> $(( $1 + 0 )) даст 0 -> 1 (FALSE)
+# • "1", "2", "10", "-1" -> $(( $1 + 0 )) не равно 0 -> 0 (TRUE)
+# • "yes", "YES", "True", "y", "on" -> 0 (TRUE)
+# • "no", "false", "off", "abc", "-", "12abc" -> 1 (FALSE)
+_is_true() {
+    [ -z "$1" ] && return 1
+    case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+        y|yes|true|on) return 0 ;;
+        *[!0-9-]*) return 1 ;;
+        *)
+            # Это целое число (или одиночный '-'): проверяем через арифметику POSIX, что != 0
+            [ "$(( $1 + 0 ))" -ne 0 ] 2>/dev/null
+            ;;
+    esac
+}
+
+# проверка отсутствующего значения у флагов с параметром
+_need_arg() {
+    if [ "$1" -lt 2 ]; then
+        err "Опция '$2' требует указания значения."
+        return 1
+    fi
+}
+
+# Считывает булевый флаг: если $2 начинается с __EQ__, парсит значение и возвращает 0 (сдвиг на 1 нужен),
+# иначе просто выставляет "1" и возвращает 1 (сдвиг на 1 не нужен).
+# Результат записывается в переменную, имя которой передано в $1.
+_read_bool_flag() {
+    local _var_name="$1"
+    local _next_arg="$2"
+    case "${_next_arg}" in
+        __EQ__*)
+            local _raw="${_next_arg#__EQ__}"
+            if _is_true "${_raw}"; then
+                eval "${_var_name}=1"
+            else
+                case "$(printf '%s' "${_raw}" | tr '[:upper:]' '[:lower:]')" in
+                    0|n|no|false|off)
+                        eval "${_var_name}=0"
+                        ;;
+                    *)
+                        err "Некорректное логическое значение: '${_raw}'"
+                        return 2
+                        ;;
+                esac
+            fi
+            return 0
+            ;;
+        *)
+            eval "${_var_name}=1"
+            return 1
+            ;;
+    esac
 }
 
 # Возвращает доступную утилиту для генерации ключей (приоритет: $name_service -> wg)
@@ -430,6 +481,7 @@ _escape_sq() {
 
 # Подставляет аргументы $1, $2... в строку команды для красивого вывода в dry-run
 # shellcheck disable=SC2154
+# shellcheck disable=SC2086
 _format_pipe_cmd() {
     local cmd_str="$1"
     shift
@@ -464,6 +516,7 @@ _format_pipe_cmd() {
 # RC из команды шела
 ##
 # shellcheck disable=SC2154
+# shellcheck disable=SC2086
 exec_pipe() {
     local cmd_str="$1"
     local rc=0
@@ -504,6 +557,7 @@ exec_pipe() {
 # Возврат:
 # RC из команды шела
 # shellcheck disable=SC2154
+# shellcheck disable=SC2086
 exec_pipe_with_result() {
     local res=''
     local rc=0
@@ -560,6 +614,7 @@ str_in_strings() {
 # $1 - строка вида 'NAME1=VAL1'
 # $2 - Префикс для имени экспортируемой переменной, $2$NAME
 # $3 - список через пробелы разрешенных NAME, например 'install delete name_val1'. Если он пустой, то все можно
+# shellcheck disable=SC2086
 parse_option() {
     debug "parse_option BEGIN ==================================="
     if [ -z "$1" ]; then printf ""; return 1; fi
@@ -737,6 +792,7 @@ _update_pkg_index() {
 # Установка пакетов из списка
 # usage:
 # install_packages curl git bzip
+# shellcheck disable=SC2086
 install_packages() {
     debug "install_packages BEGIN ==================================="
     local rc=0
@@ -795,7 +851,7 @@ get_name_sys_service() {
         OS="$(get_item_str "${os_data}" 'id')"
     fi
     # имя утилиты
-    local _sh=""
+    local _sn=""
     if _sn="$(_get_name_quick_tool "${name_service}")"; then
         if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ]; then
             local _sn="${_sn}@${SERVER_WG_NIC}"
@@ -890,6 +946,7 @@ _validate_mtu() {
 # $?
 #   =0, поддерживаемая ОС
 #   =1, НЕ поддерживаемая ОС
+# shellcheck disable=SC2086
 check_os() {
     debug "check_os BEGIN ==================="
     debug "check_os args: $*"
@@ -989,6 +1046,7 @@ get_item_str_old() {
 # $1 - строка с переменными
 # $2 - имя переменной
 # $3 - значение по-умолчанию
+# shellcheck disable=SC2086
 get_item_str() {
     if [ -z "${1}" ] || [ -z "${2}" ]; then
         printf '%s' "${3:-}"
@@ -2991,26 +3049,54 @@ main() {
     local arg2test=""
     local no_backup=0
 
+    # Нормализация аргументов: превращаем --opt=val и -o=val в два отдельных аргумента (--opt val)
+    if [ "${cmd}" != "test" ]; then
+        local _arg _k _v
+        local _count=$#
+        while [ $_count -gt 0 ]; do
+            _arg="$1"
+            shift
+            _count=$((_count - 1))
+            case "${_arg}" in
+                --[!-=]*=* | -[!-=]*=*)
+                    # Помечаем, что значение пришло через '=', чтобы булевый флаг не съел следующий обычный аргумент
+                    set -- "$@" "${_arg%%=*}" "__EQ__${_arg#*=}"
+                    ;;
+                *)
+                    set -- "$@" "${_arg}"
+                    ;;
+            esac
+        done
+    fi
+
     while [ ${#} -gt 0 ]; do
         case "${1}" in
             -c | --config)
-                _a_file_config="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_file_config="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -p | --params)
-                _a_file_params="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_file_params="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -o | --out-path)
-                _a_path_out="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_path_out="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -w | --wg-path)
-                _a_path_wg="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_path_wg="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --debug)
-                is_debug='1'
+                # is_debug='1'
+                _read_bool_flag is_debug "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -h | --help)
                 show_help
@@ -3018,88 +3104,129 @@ main() {
             ;;
             -6 | --use-ipv6)
                 # TODO пока не реализовано, поэтому use_ipv6 = 0. Не реализовано из-за iptables6
-                use_ipv6='1'
+                # use_ipv6='1'
+                _read_bool_flag use_ipv6 "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             --dry-run)
-                dry_run='1'
+                # dry_run='1'
+                _read_bool_flag dry_run "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -r | --rules-iptables)
-                _a_file_rules_firewall="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_file_rules_firewall="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -d | --hand-params)
-                _a_file_hand_params="${2}"
+                _need_arg $# "$1" || return 1
+                _a_file_hand_params="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -u | --update-args)
                 # флаг, что надо обновить файл с аргументами соответственно текущим аргументам командной строки
-                is_update_file_args=1
+                # is_update_file_args=1
+                _read_bool_flag is_update_file_args "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -a | --action)
-                action="$2"
+                _need_arg $# "$1" || return 1
+                action="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --ip4)
                 # <address/mask>
-                ipv4="$2"
+                _need_arg $# "$1" || return 1
+                ipv4="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --ip6)
                 # <address/mask>
-                ipv6="$2"
+                _need_arg $# "$1" || return 1
+                ipv6="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -e | --allowed_ips | --allowed-ips)
                 # <address/mask>
-                client_allowed_ips="$2"
+                _need_arg $# "$1" || return 1
+                client_allowed_ips="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -m | --mtu)
-                client_mtu="$2"
+                _need_arg $# "$1" || return 1
+                client_mtu="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -n | --name)
                 # <address/mask>
-                client_name="$2"
+                _need_arg $# "$1" || return 1
+                client_name="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -x | --allow-lxc)
                 # флаг, что не блокировать установку WIREGUARD в контейнеры и VM LXD"
-                allow_lxc=1
+                # allow_lxc=1
+                _read_bool_flag allow_lxc "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -i | --wg-nic)
                 # <nic_name_arg>    - имя интерфейса сервера WIREGUARD"
-                nic_name_arg="$2"
+                _need_arg $# "$1" || return 1
+                nic_name_arg="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --dns)
                 # <dns1,dns2>   - список ip адресов DNS"
-                dns_list="$2"
+                _need_arg $# "$1" || return 1
+                dns_list="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --all)
                 #   - получить список всех клиентов, не только управляемых"
-                list_all=1
+                # list_all=1
+                _read_bool_flag list_all "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -k | --keepalive)
-                keepalive="$2"
+                _need_arg $# "$1" || return 1
+                keepalive="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -s | --service)
-                _a_name_service="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_name_service="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -t | --option)
-                _a_option="$2"
+                _need_arg $# "$1" || return 1
+                _a_option="$(_trim "${2#__EQ__}")"
                 debug "Парсить опции $_a_option"
                 parse_options "$_a_option" "ARG_"
                 shift
             ;;
             -U | --update-pkg)
-                update_pkg=1
+                # update_pkg=1
+                _read_bool_flag update_pkg "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -B | --no-backup)
-                no_backup=1
+                # no_backup=1
+                _read_bool_flag no_backup "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             *)
                 if [ ! "$cmd" = "test" ]; then
@@ -3112,8 +3239,7 @@ main() {
         esac
         shift 1
     done
-    debug "Инициализация...\n"
-
+    debug "Инициализация..."
     update_pkg="${update_pkg:-0}"
     is_update_file_args="${is_update_file_args:-0}"
     local _def_path_wg="/etc/wireguard"
@@ -3162,7 +3288,7 @@ main() {
         fi
     fi
 
-    debug "Инициализация закончилась...\n"
+    debug "Инициализация закончилась..."
 
     ### Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
     ### path_wg
