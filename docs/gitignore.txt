@@ -1,0 +1,27 @@
+# Конфигурационные файлы с приватными ключами и реальными IP-адресами
+params.conf
+hand_params.conf
+vars4install.conf
+last-args.conf
+*.conf
+!*.conf.example
+
+# Сгенерированные скрипты файервола и бэкапы правил
+apply_rules.sh
+*.rules.bak
+nft_backup_*.rules
+
+# Сгенерированные клиентские файлы и QR-коды
+clients/
+*-client.conf
+*-server.conf
+*.png
+*.ansiutf8
+
+# Временные файлы и логи
+*.tmp
+*.tmp.*
+*.bak
+*.swp
+*~
+.DS_Store

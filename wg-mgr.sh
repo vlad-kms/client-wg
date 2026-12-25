@@ -8,10 +8,7 @@
 # shellcheck disable=SC2317
 
 # TODO FEACHER Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
-# TODO FEACHER Сделать, чтобы аргументы можно было передавать и <argname> <valname>, и <argname>=<valname>
 # TODO FEACHER пересмотреть функции check ip, get ip что-то не нравится, можно улучшить
-# TODO FEACHER предусмотреть аргумент --update-pkg и только при наличии этого флага запускать apt update, apt upgrade
-# TODO FEACHER предусмотреть аргумент --backup и при наличии этого флага перед началом работы скрипта делать резервирование конфигов (сервера и клиентов)
 
 # shellcheck disable=SC2034
 NC='\033[0m'
@@ -49,9 +46,9 @@ ACTION_CLIENT_ADD='a add new'
 ACTION_CLIENT_DEL='d del delete'
 ACTION_CLIENT_LIST='l list'
 
-DELIMITER_TITLE_CLIENT='[ ]'
-BEGIN_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
-END_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+END${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
+# DELIMITER_TITLE_CLIENT='[ ]'
+# BEGIN_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
+# END_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+END${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
 
 VARS_FOR_INSTALL="./vars4install.conf"
 VARS_PARAMS="./params.conf"
@@ -79,9 +76,6 @@ NAME_PARAMS_OBFUSCATION_CLIENT='Jc Jmin Jmax I1 I2 I3 I4 I5 ContentPaddingAdditi
 NAME_PARAMS_OBFUSCATION_LOCAL='RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts'
 ALL_AWG_DIRECTIVES="${NAME_PARAMS_OBFUSCATION_COMMON} ${NAME_PARAMS_OBFUSCATION_CLIENT} ${NAME_PARAMS_OBFUSCATION_LOCAL}"
 # значения обфускации по умолчанию. Рабочий набор параметров (с маскировкой под QUIC)
-DEF_AWG_Jc=5
-DEF_AWG_Jmin=64
-DEF_AWG_Jmax=512
 DEF_AWG_S1=42
 DEF_AWG_S2=88
 DEF_AWG_S3=31
@@ -90,15 +84,20 @@ DEF_AWG_H1=1482910452
 DEF_AWG_H2=2819401283
 DEF_AWG_H3=3591028471
 DEF_AWG_H4=1928374655
+DEF_AWG_HeaderProtectionKey=''
+DEF_AWG_RandomTrailers=on
+
+DEF_AWG_Jc=5
+DEF_AWG_Jmin=64
+DEF_AWG_Jmax=512
 DEF_AWG_I1='<b 0xc00000000108><r 16><b 0x00010000><r 64>'
 DEF_AWG_I2=''
 DEF_AWG_I3=''
 DEF_AWG_I4=''
 DEF_AWG_I5=''
-DEF_AWG_HeaderProtectionKey=''
-DEF_AWG_RandomTrailers=on
-DEF_AWG_DisableCookies=on
 DEF_AWG_ContentPaddingAddition=''
+DEF_AWG_DisableCookies=on
+
 DEF_AWG_RekeyAfterTime=''
 DEF_AWG_RekeyTimeout=''
 DEF_AWG_RejectAfterTime=''
@@ -116,6 +115,8 @@ is_file_args=''
 
 oi6='[0-9a-fA-F]{1,4}'
 ai4='((1?[0-9][0-9]?|2[0-4][0-9]|25[0-5])\.){3}(1?[0-9][0-9]?|2[0-4][0-9]|25[0-5])'
+
+_pkg_index_updated=0
 
 # Вывод всех сообщений
 # $1 - строки сообщения, может быть несколько
@@ -146,11 +147,6 @@ msg() {
                 *=*)
                     name="${str%%=*}"
                     value="${str#*=}"
-                    if [ -n "$value" ]; then
-                        str="$name=${str_hid}"
-                    else
-                        str="$name"
-                    fi
                 ;;
                 *)
                     name="${str}"
@@ -188,6 +184,10 @@ err() {
 # Вывод ошибок
 warn() {
     msg_color="${DCYAN}" prefix_msg_line="${prefix_msg_line:-WARN ::}" msg "$@"
+}
+
+info(){
+    msg_color="${DORANGE}" prefix_msg_line="${prefix_msg_line:-INFO ::}" msg "$@"
 }
 
 show_help() {
@@ -263,9 +263,182 @@ show_help() {
     msg "    -6, --use-ipv6             - использовать IPv6 или нет для настройки локальных адресов WIREGUARD VPN. НЕ РЕАЛИЗОВАНО (пока)"
     msg "        --dry-run              - команду не выполнять, только показать"
     msg "    -u, --update-args          - флаг, что надо обновить файл с аргументами соответственно текущим аргументам командной строки"
+    msg "    -U, --update-pkg           - обновить списки и версии системных пакетов (update/upgrade) перед выполнением"
     msg "    -w, --wg-path <path>       - путь к установленному Wireguard"
     msg "    -x, --allow-lxc            - флаг, что не блокировать установку WIREGUARD в контейнеры и VM LXD"
+    msg "    -B  --no-backup            - отключить автоматическое резервное копирование конфигов перед изменением"
     msg " "
+}
+
+# helper для опеделения bool значения
+# • "" (пусто) -> 1 (FALSE)
+# • "0", "-0", "000" -> $(( $1 + 0 )) даст 0 -> 1 (FALSE)
+# • "1", "2", "10", "-1" -> $(( $1 + 0 )) не равно 0 -> 0 (TRUE)
+# • "yes", "YES", "True", "y", "on" -> 0 (TRUE)
+# • "no", "false", "off", "abc", "-", "12abc" -> 1 (FALSE)
+_is_true() {
+    [ -z "$1" ] && return 1
+    case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+        y|yes|true|on) return 0 ;;
+        *[!0-9-]*) return 1 ;;
+        *)
+            # Это целое число (или одиночный '-'): проверяем через арифметику POSIX, что != 0
+            [ "$(( $1 + 0 ))" -ne 0 ] 2>/dev/null
+            ;;
+    esac
+}
+
+# проверка отсутствующего значения у флагов с параметром
+_need_arg() {
+    if [ "$1" -lt 2 ]; then
+        err "Опция '$2' требует указания значения."
+        return 1
+    fi
+}
+
+# Считывает булевый флаг: если $2 начинается с __EQ__, парсит значение и возвращает 0 (сдвиг на 1 нужен),
+# иначе просто выставляет "1" и возвращает 1 (сдвиг на 1 не нужен).
+# Результат записывается в переменную, имя которой передано в $1.
+_read_bool_flag() {
+    local _var_name="$1"
+    local _next_arg="$2"
+    case "${_next_arg}" in
+        __EQ__*)
+            local _raw="${_next_arg#__EQ__}"
+            if _is_true "${_raw}"; then
+                eval "${_var_name}=1"
+            else
+                case "$(printf '%s' "${_raw}" | tr '[:upper:]' '[:lower:]')" in
+                    0|n|no|false|off)
+                        eval "${_var_name}=0"
+                        ;;
+                    *)
+                        err "Некорректное логическое значение: '${_raw}'"
+                        return 2
+                        ;;
+                esac
+            fi
+            return 0
+            ;;
+        *)
+            eval "${_var_name}=1"
+            return 1
+            ;;
+    esac
+}
+
+# Возвращает доступную утилиту для генерации ключей (приоритет: $name_service -> wg)
+_get_key_tool() {
+    if [ -n "${name_service}" ] && command -v "${name_service}" >/dev/null 2>&1; then
+        printf "%s" "${name_service}"
+        return 0
+    elif command -v wg >/dev/null 2>&1; then
+        printf "%s" "wg"
+        return 0
+    fi
+    return 1
+}
+
+# Резервное копирование конфигураций сервера и клиентов с ротацией старых архивов (включено по умолчанию, отключается --no-backup)
+# -t BACKUP_DIR=dir  - путь куда резервировать конфиги, по-умолчанию "$(_join_path "${path_wg}" "backups")")"
+# -t BACKUP_KEEP=num - сколько (num) резервных копий оставлять, по-умолчанию 10
+_backup_configs() {
+    debug "_backup_configs BEGIN ========================================="
+    local _bkp_dir _bkp_keep
+    _bkp_dir="$(get_item_str "$(get_value_hand_param 'BACKUP_DIR' "$(_join_path "${path_wg}" "backups")")" 'BACKUP_DIR')"
+    _bkp_dir="$(realpath -m "${_bkp_dir}")"
+    _bkp_keep="$(get_item_str "$(get_value_hand_param 'BACKUP_KEEP' '10')" 'BACKUP_KEEP')"
+
+    local _ts
+    _ts="$(date '+%Y%m%d_%H%M%S')"
+    local _bkp_file="${_bkp_dir}/backup_${name_service}_${_ts}.tar.gz"
+
+    # Собираем список существующих целей для бэкапа (без дублей, если файлы уже лежат внутри path_wg)
+    local _targets=""
+    local _real_wg
+    _real_wg="$(realpath -m "${path_wg}")"
+
+    if [ -d "${_real_wg}" ]; then
+        # Проверяем, есть ли в path_wg что-то кроме самой папки backups
+        if find "${_real_wg}" -mindepth 1 -maxdepth 1 ! -name "$(basename "${_bkp_dir}")" 2>/dev/null | grep -q .; then
+            _targets="${_real_wg}"
+        fi
+    fi
+
+    local _item _real_item
+    # shellcheck disable=SC2154
+    for _item in "${file_config}" "${file_params}" "${file_hand_params}" "${path_out}"; do
+        [ -z "${_item}" ] && continue
+        [ -e "${_item}" ] || continue
+        _real_item="$(realpath -m "${_item}")"
+        case "${_real_item}" in
+            "${_real_wg}"|"${_real_wg}"/*) ;;
+            *)
+                _targets="$(printf '%s\n%s' "${_targets}" "${_real_item}")"
+                ;;
+        esac
+    done
+
+    _targets="$(_trim "${_targets}")"
+    if [ -z "${_targets}" ]; then
+        debug "Резервное копирование пропущено: файлы конфигурации ещё не созданы."
+        debug "_backup_configs END ==========================================="
+        return 0
+    fi
+
+    if [ -n "${dry_run}" ] && [ "${dry_run}" != "0" ]; then
+        prefix_msg_line='DRY_RUN ::' msg_color="${PURPLE}" msg "Создать резервную копию в '${_bkp_file}'"
+        debug "_backup_configs END ==========================================="
+        return 0
+    fi
+
+    local _old_umask
+    _old_umask="$(umask)"
+    umask 077
+    mkdir -p "${_bkp_dir}"
+    chmod 0700 "${_bkp_dir}"
+
+    local OLD_IFS="$IFS"
+    IFS='
+'
+    set -f
+    # shellcheck disable=SC2086
+    set -- $_targets
+    set +f
+    IFS="$OLD_IFS"
+
+        local _excl_file
+    _excl_file="$(mktemp)"
+    {
+        printf "%s\n" "${_bkp_dir}"
+        printf "%s\n" "$(basename "${_bkp_dir}")"
+        printf "*.tmp.*\n"
+    } > "${_excl_file}"
+
+
+    if tar -X "${_excl_file}" -czf "${_bkp_file}" "$@" >/dev/null 2>&1; then
+        rm -f "${_excl_file}"
+        chmod 0600 "${_bkp_file}"
+        umask "${_old_umask}"
+        msg "Создана резервная копия: ${_bkp_file}"
+
+        # Ротация старых бэкапов (оставляем последние _bkp_keep штук)
+        if _validate_int "${_bkp_keep}" && [ "${_bkp_keep}" -gt 0 ] 2>/dev/null; then
+            # shellcheck disable=SC2012
+            ls -1t "${_bkp_dir}"/backup_"${name_service}"_*.tar.gz 2>/dev/null | awk -v keep="${_bkp_keep}" 'NR > keep' | while IFS= read -r _old_bkp; do
+                [ -n "${_old_bkp}" ] && rm -f "${_old_bkp}"
+            done
+        fi
+
+        debug "_backup_configs END ==========================================="
+        return 0
+    else
+        rm -f "${_bkp_file}" "${_excl_file}"
+        umask "${_old_umask}"
+        err "Ошибка при создании резервной копии '${_bkp_file}'"
+        debug "_backup_configs END ==========================================="
+        return 1
+    fi
 }
 
 set_var() {
@@ -308,6 +481,7 @@ _escape_sq() {
 
 # Подставляет аргументы $1, $2... в строку команды для красивого вывода в dry-run
 # shellcheck disable=SC2154
+# shellcheck disable=SC2086
 _format_pipe_cmd() {
     local cmd_str="$1"
     shift
@@ -329,41 +503,6 @@ _format_pipe_cmd() {
     sh -c "printf '%s' \"${safe_cmd}\"" _ "$@"
 }
 
-# #
-# exec_cmd() {
-#     if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
-#         "$@" > /dev/null 2>&1
-#         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
-#         # if [ "$is_debug" = "0" ]; then
-#         #     "$@" > /dev/null 2>&1
-#         # else
-#         #     printf "${GREEN}" >&2
-#         #     "$@" >&2
-#         #     printf "${NC}" >&2
-#         # fi
-#     else
-#         local ttt="$@"
-#         ttt=$(echo "$ttt" | sed -E 's/^([^ ]*).*\s([^ ]*)\s*$/\1..\2/')
-#         printf "${PURPLE}Выполнить команду: '${ttt}'${NC}\n" 1>&2
-#     fi
-# }
-
-# #
-# exec_cmd_with_result() {
-#     local res=''
-#     # if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-#     if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ] || [ -n "${pipe_dry_run_ignore}" ]; then
-#         res=$("$@")
-#         # Даже при отладке не выводить на экран ничего, тут может быть секретная информация
-#         # debug "${res}"
-#     else
-#         local ttt="$@"
-#         ttt=$(echo "$ttt" | sed -E 's/^([^ ]*).*\s([^ ]*)\s*$/\1..\2/')
-#         printf "${PURPLE}Выполнить команду: '${ttt}'${NC}\n" 1>&2
-#     fi
-#     printf "%s" "${res}"
-# }
-
 ##
 # USAGE:
 # exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
@@ -377,6 +516,7 @@ _format_pipe_cmd() {
 # RC из команды шела
 ##
 # shellcheck disable=SC2154
+# shellcheck disable=SC2086
 exec_pipe() {
     local cmd_str="$1"
     local rc=0
@@ -417,6 +557,7 @@ exec_pipe() {
 # Возврат:
 # RC из команды шела
 # shellcheck disable=SC2154
+# shellcheck disable=SC2086
 exec_pipe_with_result() {
     local res=''
     local rc=0
@@ -473,6 +614,7 @@ str_in_strings() {
 # $1 - строка вида 'NAME1=VAL1'
 # $2 - Префикс для имени экспортируемой переменной, $2$NAME
 # $3 - список через пробелы разрешенных NAME, например 'install delete name_val1'. Если он пустой, то все можно
+# shellcheck disable=SC2086
 parse_option() {
     debug "parse_option BEGIN ==================================="
     if [ -z "$1" ]; then printf ""; return 1; fi
@@ -631,32 +773,26 @@ parse_options() {
             fi
         fi
     done
-    # set -f
-    # # Сохраняем исходный IFS
-    # local OLD_IFS="$IFS"
-    # IFS=';'
-    # # shellcheck disable=SC2086
-    # set -- $args  # устанавливаем позиционные параметры
-    # IFS="$OLD_IFS"  # восстанавливаем IFS
-    # set +f
-    # # разбить строку на части, разделитель ';' и распарсить полученные параметры
-    # for part in "$@"; do
-    #     # убрать пробелы - аналог trim
-    #     part="$(_trim "$part")"
-    #     if [ -n "$part" ]; then
-    #         if ! parse_option "$part" "$_prefix" "$allowed_list" > /dev/null; then
-    #             res=1
-    #         fi
-    #     fi
-    # done
     debug "parse_options END ====================================="
     # shellcheck disable=SC2086
     return $res
 }
 
+# Обновление индексов репозиториев (один раз за запуск скрипта)
+_update_pkg_index() {
+    [ "${_pkg_index_updated}" = "1" ] && return 0
+    if [ "${OS}" = "alpine" ]; then
+        pipe_verbose=1 exec_pipe 'apk update'
+    elif [ "${OS}" = "debian" ] || [ "${OS}" = "ubuntu" ]; then
+        pipe_verbose=1 exec_pipe 'apt-get -y update'
+    fi
+    _pkg_index_updated=1
+}
+
 # Установка пакетов из списка
 # usage:
 # install_packages curl git bzip
+# shellcheck disable=SC2086
 install_packages() {
     debug "install_packages BEGIN ==================================="
     local rc=0
@@ -670,8 +806,15 @@ install_packages() {
     if [ -n "${ttt}" ]; then
         debug "install_packages, os_data: ${os_data}"
         if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ] ; then
-            local _cmd_='apt-get install -y'
+            # Если локальный кэш списков пакетов пуст — обновляем индексы, иначе apt-get install не найдет пакеты
+            if [ -z "$(ls -A /var/lib/apt/lists 2>/dev/null)" ]; then
+                _update_pkg_index
+            fi
+            local _cmd_='DEBIAN_FRONTEND=noninteractive apt-get install -y'
         elif [ "${OS}" = 'alpine' ]; then
+            if [ -z "$(ls -A /var/cache/apk 2>/dev/null)" ] && [ ! -f /lib/apk/db/scripts.tar ]; then
+                _update_pkg_index
+            fi
             local _cmd_='apk add'
         else
             local _cmd_=''
@@ -696,25 +839,27 @@ install_packages() {
 }
 
 # Вернуть имя сервиса в зависимости от OS, $name_service(wg || awg) и имени интерфейса $WG_NIC 
+_get_name_quick_tool() {
+    if [ -z "$1" ]; then return 1; fi
+    printf "%s"  "${name_service}-quick"
+}
+
+# Вернуть имя сервиса в зависимости от OS, $name_service(wg || awg) и имени интерфейса $WG_NIC 
 get_name_sys_service() {
-    debug "get_name_sys_service BEGIN ==================================="
     if [ -z "${OS}" ] || [ -z "${VERSION_ID}" ]; then
         local os_data="$(check_os 2)"
         OS="$(get_item_str "${os_data}" 'id')"
     fi
-    local _sn='wg-quick'
-    # shellcheck disable=SC2154
-    if [ "${name_service}" = 'awg' ]; then
-        local _sn='awg-quick'
+    # имя утилиты
+    local _sn=""
+    if _sn="$(_get_name_quick_tool "${name_service}")"; then
+        if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ]; then
+            local _sn="${_sn}@${SERVER_WG_NIC}"
+        elif [ "${OS}" = 'alpine' ]; then
+            local _sn="${_sn}.${SERVER_WG_NIC}"
+        fi
     fi
-    if [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ]; then
-        local _sn="${_sn}@${SERVER_WG_NIC}"
-    elif [ "${OS}" = 'alpine' ]; then
-        local _sn="${_sn}.${SERVER_WG_NIC}"
-    fi
-    debug "get_name_sys_service result: ${_sn}"
     printf "%s\n" "$_sn"
-    debug "get_name_sys_service END ====================================="
 }
 
 # $1 -  имя интерфейса WG (AWG. Если пустой,
@@ -730,17 +875,16 @@ get_name_conf_file_wg() {
 # $1 - команда (start|stop...)
 # shellcheck disable=SC2120
 restart_wg() {
-    debug "restart_wg BEGIN ==================================="
     local _srv="$(get_name_sys_service)"
-    if [ -z "${1}" ]; then
-        local _cmd="restart"
-    else
-        local _cmd="${1}"
+    local _cmd="${1:-restart}"
+    if [ "${name_service}" = "awg" ] && [ "${_cmd}" != "stop" ]; then
+        if ! lsmod | grep -q '^amneziawg'; then
+            pipe_verbose=1 exec_pipe 'modprobe amneziawg'
+        fi
     fi
     if [ -n "${_srv}" ]; then
         pipe_verbose=1 exec_pipe 'service $1 $2' "${_srv}" "${_cmd}"
     fi
-    debug "restart_wg END ====================================="
 }
 
 # Проверить что первый символ в строке, заданной в 1-ом аргументе, это символ, который задан во 2-ом аргументе
@@ -802,6 +946,7 @@ _validate_mtu() {
 # $?
 #   =0, поддерживаемая ОС
 #   =1, НЕ поддерживаемая ОС
+# shellcheck disable=SC2086
 check_os() {
     debug "check_os BEGIN ==================="
     debug "check_os args: $*"
@@ -901,6 +1046,7 @@ get_item_str_old() {
 # $1 - строка с переменными
 # $2 - имя переменной
 # $3 - значение по-умолчанию
+# shellcheck disable=SC2086
 get_item_str() {
     if [ -z "${1}" ] || [ -z "${2}" ]; then
         printf '%s' "${3:-}"
@@ -992,9 +1138,42 @@ get_item_str() {
     return 0
 }
 
+# Пересборка модуля ядра amneziawg через DKMS (актуально после обновления ядра в Debian/Ubuntu)
+_rebuild_awg_dkms() {
+    [ "${name_service}" != "awg" ] && return 0
+    if [ "${OS}" != "debian" ] && [ "${OS}" != "ubuntu" ]; then
+        return 0
+    fi
+    command -v dkms >/dev/null 2>&1 || return 0
+
+    # Узнаем версию модуля amneziawg, зарегистрированную в DKMS
+    local _awg_ver
+    _awg_ver="$(dkms status 2>/dev/null | sed -En 's|^amneziawg[/, ]+([^,: ]+).*|\1|p' | head -n 1)"
+    [ -z "${_awg_ver}" ] && return 0
+
+    debug "Пересборка модуля ядра amneziawg/${_awg_ver} через DKMS..."
+    # Убедимся, что стоят заголовки для текущего и мета-пакет для новейшего ядра
+    local _arch
+    _arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+    pipe_verbose=1 exec_pipe 'DEBIAN_FRONTEND=noninteractive apt-get install -y "linux-headers-$1" "linux-headers-$2"' "$(uname -r)" "${_arch}"
+
+    # Пересобираем модуль для всех ядер, присутствующих в /lib/modules
+    local _kdir _kver
+    for _kdir in /lib/modules/*; do
+        [ -d "${_kdir}" ] || continue
+        _kver="$(basename "${_kdir}")"
+        pipe_verbose=1 exec_pipe 'dkms install -m amneziawg -v "$1" -k "$2" --force' "${_awg_ver}" "${_kver}"
+    done
+
+    # Подгружаем модуль в текущее ядро (если его ещё нет)
+    if ! lsmod | grep -q '^amneziawg'; then
+        pipe_verbose=1 exec_pipe 'modprobe amneziawg'
+    fi
+}
+
 # Начальная инициализация перед выполнением скриптом основной части
 # shellcheck disable=SC2120
-init_os() {
+o_init_os() {
     debug "init_os BEGIN ==============================="
     debug "init_os args: $*"
     local os_data="$(check_os 2)"
@@ -1028,6 +1207,45 @@ init_os() {
     debug "init_os END ================================="
 }
 
+# shellcheck disable=SC2120
+init_os() {
+    debug "init_os BEGIN ==============================="
+    debug "init_os args: $*"
+    local os_data="$(check_os 2)"
+    local _os_="$(get_item_str "${os_data}" "id")"
+    OS="${_os_}"
+    VERSION_ID="$(get_item_str "${os_data}" "version_id")"
+
+    # Полное обновление пакетов выполняем ТОЛЬКО при наличии флага --update-pkg
+    if [ "${update_pkg}" = "1" ]; then
+        _update_pkg_index
+        if [ "${OS}" = "alpine" ]; then
+            pipe_verbose=1 exec_pipe 'apk upgrade'
+        elif [ "${OS}" = "debian" ] || [ "${OS}" = "ubuntu" ]; then
+            pipe_verbose=1 exec_pipe 'DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" upgrade'
+            _rebuild_awg_dkms
+        fi
+    fi
+
+    if [ "${OS}" = "alpine" ]; then
+        local list_packet=''
+        if ! apk list --installed 2>/dev/null | grep -q coreutils; then
+            list_packet='coreutils'
+        fi
+        if ! command -v virt-what >/dev/null 2>&1; then
+            list_packet="${list_packet} virt-what"
+        fi
+        if ! sed --version >/dev/null 2>&1; then
+            list_packet="${list_packet} sed"
+        fi
+        list_packet="$(_trim "${list_packet}")"
+        if [ -n "${list_packet}" ]; then
+            install_packages "${list_packet}"
+        fi
+    fi
+    debug "init_os END ================================="
+}
+
 # Проверить что допустимые виртуалки
 check_virt() {
     # if which virt-what &>/dev/null; then
@@ -1048,19 +1266,19 @@ check_virt() {
     local v_lxc="$(_trim "$(echo "${VIRT}" | sed -En 's/.*( lxc ).*/\1/p')")" # | sed -n 's/^[[:space:]]*//; s/[[:space:]]*$//p')"
     debug "v_lxc: =${v_lxc}="
     if [ -n "${v_lxc}" ]; then
+        info \
+            "LXC не поддерживается." \
+            "Технически WireGuard может работать в контейнере LXC," \
+            "но есть проблемы с модулями ядра и с настройкой Wireguard в контейнере."
         if [ -z "${allow_lxc}" ] || [ "${allow_lxc}" -eq "0" ]; then
-            err "LXC не поддерживается."
-            err "Технически WireGuard может работать в контейнере LXC,"
-            err "но есть проблемы с модулями ядра и с настройкой Wireguard в контейнере."
-            err "Поэтому не заморачиваемся и пока не реализовано."
-            err "Если хотите проигнорировать это условие и установить WIREGUARD в контейнер LXD используйте аргумент --allow-lxc (-x)."
+            err \
+                "На данный момент режим игнорирования этой ситуации выключен и работа скрипта прервется." \
+                "Если хотите проигнорировать это условие и установить WIREGUARD в контейнер LXD используйте аргумент --allow-lxc (-x)."
             exit 1
         else
-            msg "LXC не поддерживается."
-            msg "Технически WireGuard может работать в контейнере LXC,"
-            msg "но есть проблемы с модулями ядра и с настройкой Wireguard в контейнере."
-            msg "Включен режим игнорирования этой ситуации и работа продолжится на Ваш страх и риск."
-            msg "Чтобы выключить данный режим НЕ используйте аргумент --allow-lxc (-x)."
+            info \
+                "Включен режим игнорирования этой ситуации и работа продолжится на Ваш страх и риск." \
+                "Чтобы выключить данный режим НЕ используйте аргумент --allow-lxc (-x)."
         fi
     fi
     debug "check_virt END ====================="
@@ -1129,7 +1347,7 @@ _join_path() {
         local first="$(_rtrim "$1" '/')"
         local res="${first}/${2}"
     else
-        msg "Нельзя соединить каталоги $1 и $2, так как 2-й каталог является абсолютным"
+        warn "Нельзя соединить каталоги $1 и $2, так как 2-й каталог является абсолютным"
         local res="${2}"
     fi
     printf "%s" "${res}"
@@ -1572,8 +1790,9 @@ _print_awg_params() {
                 fi
                 _val="$(get_item_str "$(get_value_hand_param "${_var}" "${_def_val}")" "${_var}")"
                 if [ "${_val}" = "@@GENKEY@@" ]; then
-                    if command -v "${name_service}" >/dev/null 2>&1; then
-                        _val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
+                    local _key_tool
+                    if _key_tool="$(_get_key_tool)"; then
+                        _val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${_key_tool}" "genkey")"
                     else
                         _val=""
                     fi
@@ -1595,8 +1814,9 @@ _print_awg_params() {
                 fi
                 _val="$(get_item_str "$(get_value_hand_param "${_var}" "${_inst_val}")" "${_var}")"
                 if [ "${_val}" = "@@GENKEY@@" ]; then
-                    if command -v "${name_service}" >/dev/null 2>&1; then
-                        _val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
+                    local _key_tool
+                    if _key_tool="$(_get_key_tool)"; then
+                        _val="$(pipe_dry_run_ignore=1 pipe_verbose=0 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${_key_tool}" "genkey")"
                     else
                         _val=""
                     fi
@@ -1655,27 +1875,26 @@ wg_prepare_file_config() {
     #     # INST_SERVER_PRIV_KEY="$ARG_SERVER_PRIV_KEY"
     #     INST_SERVER_PRIV_KEY="$(get_item_str "$(get_value_hand_param 'SERVER_PRIV_KEY')" 'SERVER_PRIV_KEY')"
     # fi
+    # WIREGUARD(AMNEZIAWG) SERVER PRIVATE KEY
     INST_SERVER_PRIV_KEY="$(get_item_str "$(get_value_hand_param 'SERVER_PRIV_KEY')" 'SERVER_PRIV_KEY')"
+    local _key_tool=""
+    _key_tool="$(_get_key_tool)" || _key_tool=""
     if [ -z "$INST_SERVER_PRIV_KEY" ]; then
-        # shellcheck disable=SC2154
-        if command -v "$name_service" > /dev/null 2>&1; then
-            # WIREGUARD SERVER PRIVATE KEY
-            local _priv_key="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${name_service}" "genkey")"
+        if [ -n "${_key_tool}" ]; then
+            local _priv_key="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${_key_tool}" "genkey")"
         else
-            # WIREGUARD SERVER PRIVATE KEY
             local _priv_key=""
         fi
     else
-        # WIREGUARD SERVER PRIVATE KEY
         local _priv_key="$INST_SERVER_PRIV_KEY"
     fi
     _esc_val="$(_escape_sq "${_priv_key}")"
     s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PRIV_KEY='${_esc_val}'")"
-    # WIREGUARD SERVER PUBLIC KEY
+    # WIREGUARD(AMNEZIAWG) SERVER PUBLIC KEY
     local _pub_key=''
-    if [ -n "${_priv_key}" ]; then
-        local _pub_key="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "$name_service")"
-    fi
+    if [ -n "${_priv_key}" ] && [ -n "${_key_tool}" ]; then
+        local _pub_key="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${_priv_key}" "${_key_tool}")"
+    fi    
     _esc_val="$(_escape_sq "${_pub_key}")"
     s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PUB_KEY='${_esc_val}'")"
     # FIRST DNS FOR CLIENT 
@@ -1858,9 +2077,9 @@ wg_install() {
         INST_SERVER_PORT=$(_question "Порт сервера wireguard" "${DEF_SERVER_PORT}")
     fi
     # Private key сервера
-    # INST_SERVER_PRIV_KEY=wireguatd private key
+    # INST_SERVER_PRIV_KEY=<wireguard private key>
     # Public key сервера
-    # INST_SERVER_PUB_KEY=wireguatd public key
+    # INST_SERVER_PUB_KEY=<wireguard public key>
     # DNS первый для клиента
     if [ -z "${INST_CLIENT_DNS}" ]; then
         INST_CLIENT_DNS=$(_question "Первый DNS для клиентов" "${DEF_CLIENT_DNS}")
@@ -1891,62 +2110,101 @@ wg_install() {
     fi
     debug "INST_CLIENT_DNS: ${INST_CLIENT_DNS}"
     debug "INST_ALLOWED_IPS: ${INST_ALLOWED_IPS}"
-    # установка WIREGUARD
+
+    # TODO удлить после тестов
+    # # установка WIREGUARD
+    # # shellcheck disable=SC2235
+    # if [ "${OS}" = 'ubuntu' ] || ([ "${OS}" = 'debian' ] && [ "${VERSION_ID}" -gt "10" ]); then
+    #     if [ "${name_service}" = "awg" ]; then
+    #         local _arch
+    #         _arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+    #         install_packages "linux-headers-$(uname -r)" "linux-headers-${_arch}" dkms amneziawg amneziawg-tools iptables nftables systemd-resolved qrencode ipcalc
+    #         _rebuild_awg_dkms
+    #     else
+    #         install_packages wireguard iptables nftables systemd-resolved qrencode ipcalc
+    #     fi
+    # elif [ "${OS}" = 'alpine' ]; then
+    #     install_packages wireguard-tools iptables libqrencode-tools ipcalc
+    #     # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
+    #     # INST_CLIENT_DNS=
+    # fi
+
+    # установка WIREGUARD / AMNEZIAWG
     # shellcheck disable=SC2235
-    if [ "${OS}" = 'ubuntu' ] || ([ "${OS}" = 'debian' ] && [ "${VERSION_ID}" -gt "10" ]); then
+    if [ "${OS}" = 'ubuntu' ]; then
         if [ "${name_service}" = "awg" ]; then
-            install_packages amneziawg amneziawg-tools iptables systemd-resolved qrencode ipcalc
+            local _arch
+            _arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+            install_packages "linux-headers-$(uname -r)" "linux-headers-${_arch}" dkms amneziawg amneziawg-tools iptables nftables systemd-resolved qrencode ipcalc
+            _rebuild_awg_dkms
         else
-            install_packages wireguard iptables systemd-resolved qrencode ipcalc
+            install_packages wireguard iptables nftables systemd-resolved qrencode ipcalc
+        fi
+    elif [ "${OS}" = 'debian' ] && [ "${VERSION_ID}" -gt "10" ]; then
+        if [ "${name_service}" = "awg" ]; then
+            warn "Автоматическая установка пакетов AmneziaWG на Debian пропущена."
+            warn "Для установки модуля ядра и утилит AmneziaWG воспользуйтесь скриптом автоустановки от bivlked."
+            # Ставим wireguard-tools (для генерации ключей через wg) и общие зависимости
+            install_packages wireguard-tools iptables nftables systemd-resolved qrencode ipcalc
+        else
+            install_packages wireguard iptables nftables systemd-resolved qrencode ipcalc
         fi
     elif [ "${OS}" = 'alpine' ]; then
+        if [ "${name_service}" = "awg" ]; then
+            warn "Автоматическая установка пакетов AmneziaWG на Alpine Linux пропущена."
+            warn "Для установки AmneziaWG воспользуйтесь скриптом автоустановки от bivlked."
+        fi
         install_packages wireguard-tools iptables libqrencode-tools ipcalc
         # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
         # INST_CLIENT_DNS=
     fi
-    # Проверить что WireGuard установлен
-    is_wg_install=$(command -v "$name_service")
-    if [ -z "${is_wg_install}" ]; then
-        err "WireGuard не установлен. Отсутствует команда 'wg'."
-        err "Проверьте вывод программы установки на наличие ошибок."
-        if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-            exit 1
-        else
-            err "В режиме dry-run программа продолжает работу."
-        fi
-    fi
-    # # Make sure the directory exists (this does not seem the be the case on fedora)
-    # mkdir /etc/wireguard >/dev/null 2>&1
-    # Создать приватный и публичный ключи, если их нет
-    if [ -z "${INST_SERVER_PRIV_KEY}" ]; then
-        if [ -z "${is_wg_install}" ]; then
-            # wg не установлен
-            err "Требуется выполнить команду: INST_SERVER_PRIV_KEY=\$\($name_service genkey\)"
-            err "Но WIREGUARD не установлен."
-            if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-                exit 1
-            else
-                err "В режиме dry-run программа продолжает работу."
-            fi
-        else
-            # wg установлен
-            INST_SERVER_PRIV_KEY=$(exec_pipe_with_result '$1 genkey' "$name_service")
-        fi
-    fi
-    if [ -z "${is_wg_install}" ]; then
-        # wg не установлен
-        err "Требуется выполнить команду: INST_SERVER_PUB_KEY=\$\(echo \"${INST_SERVER_PRIV_KEY}\" | $name_service pubkey\)"
-        err "Но WIREGUARD не установлен."
-        if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
-            exit 1
-        else
-            err "В режиме dry-run программа продолжает работу."
-        fi
-    else
-        # wg установлен
-        INST_SERVER_PUB_KEY=$(echo "${INST_SERVER_PRIV_KEY}" | "$name_service" pubkey 2>/dev/null)
-    fi
 
+    # Проверить что WireGuard установлен
+    # local is_wg_install="$(command -v "$name_service")"
+    local _key_tool="$(_get_key_tool)" || _key_tool=""
+    if [ -z "${_key_tool}" ]; then
+        if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
+            err "WireGuard (AmneziaWG) не установлен. Отсутствует команда '${name_service}'."
+            err "Проверьте вывод программы установки на наличие ошибок."
+            return 1
+        else
+            warn "WireGuard (AmneziaWG) не установлен. Отсутствует команда '${name_service}'."
+            warn "Проверьте вывод программы установки на наличие ошибок."
+            warn "В режиме dry-run программа продолжает работу."
+        fi
+    fi
+    # Создать приватный ключ, если его нет. Иначе взять из файла --params
+    if [ -z "$INST_SERVER_PRIV_KEY" ]; then
+        if [ -n "${_key_tool}" ]; then
+            INST_SERVER_PRIV_KEY="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=0 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result '$1 $2' "${_key_tool}" "genkey")" || INST_SERVER_PRIV_KEY=""
+        else
+            # вдруг переменная не определена, делаем ее пустой строкой
+            INST_SERVER_PRIV_KEY=""
+        fi
+    fi
+    # Создать публичный ключ из $_priv_key
+    if [ -z "${INST_SERVER_PRIV_KEY}" ]; then
+        if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
+            err "WireGuard (AmneziaWG) не установлен. Отсутствует команда '${name_service}'."
+            err "Проверьте вывод программы установки на наличие ошибок."
+            return 1
+        else
+            warn "WireGuard (AmneziaWG) не установлен. Отсутствует команда '${name_service}'."
+            warn "Проверьте вывод программы установки на наличие ошибок."
+            warn "В режиме dry-run программа продолжает работу."
+        fi
+        INST_SERVER_PUB_KEY=""
+    else
+        INST_SERVER_PUB_KEY="$(pipe_dry_run_ignore=1 pipe_verbose=1 pipe_secret=1 pipe_secret_result=1 pipe_str_hidden="$HIDDEN_STR" exec_pipe_with_result 'printf "%s" "$1" | $2 pubkey' "${INST_SERVER_PRIV_KEY}" "${_key_tool}")" || INST_SERVER_PUB_KEY=""
+        if [ -z "${INST_SERVER_PUB_KEY}" ]; then
+            if [ -z "${dry_run}" ] || [ "${dry_run}" -eq "0" ]; then
+                err "Не удалось вычислить публичный ключ сервера (INST_SERVER_PUB_KEY)."
+                return 1
+            else
+                warn "Публичный ключ сервера пуст. В режиме dry-run программа продолжает работу."
+            fi
+        fi
+    fi
     # Приоритет MTU при установке: 1) -m -> 2) --option CLIENT_MTU -> 3) INST_CLIENT_MTU из --config -> 4) DEF_CLIENT_MTU (unset)
     # $client_mtu_arg вычисляется в main()
     local _raw_inst_mtu="${client_mtu_arg:-${INST_CLIENT_MTU}}"
@@ -2031,18 +2289,35 @@ wg_install() {
     # имя сервиса
     local _sys_srv
     _sys_srv="$(get_name_sys_service)"
+    local _quick_bin="$(_get_name_quick_tool "$name_service")"
+    debug \
+        "_sys_srv: ${_sys_srv}" \
+        "_quick_bin: ${_quick_bin}"
+    #  Сделать доступным forwarding сетевых пакетов
     if [ "${OS}" = "alpine" ]; then
-        # Подготовить файл сервиса, сделать его стартуемым и запустить сервис
         pipe_verbose=1 exec_pipe 'sysctl -p /etc/sysctl.d/wg.conf'
         pipe_verbose=1 exec_pipe 'rc-update add sysctl'
-        pipe_verbose=1 exec_pipe 'ln -s $1 $2' "/etc/init.d/wg-quick" "/etc/init.d/${_sys_srv}"
-        pipe_verbose=1 exec_pipe 'rc-service $1 start' "${_sys_srv}"
-        pipe_verbose=1 exec_pipe 'rc-update add $1' "${_sys_srv}"
+        # pipe_verbose=1 exec_pipe 'ln -s $1 $2' "/etc/init.d/wg-quick" "/etc/init.d/${_sys_srv}"
+        # pipe_verbose=1 exec_pipe 'rc-service $1 start' "${_sys_srv}"
+        # pipe_verbose=1 exec_pipe 'rc-update add $1' "${_sys_srv}"
+    else
+        pipe_verbose=1 exec_pipe 'sysctl --system'
+        # pipe_verbose=1 exec_pipe 'systemctl enable $1' "${_sys_srv}"
+        # exec_pipe 'systemctl start "$1"' "${_sys_srv}"
+    fi
+    if ! command -v "${_quick_bin}" >/dev/null 2>&1; then
+        warn "Утилита '${_quick_bin}' не найдена. Запуск и автозапуск сервиса '${_sys_srv}' пропущены."
+        warn "После установки AmneziaWG (скриптом от bivlked) включите и запустите сервис вручную."
     else
         # Подготовить файл сервиса, сделать его стартуемым и запустить сервис
-        pipe_verbose=1 exec_pipe 'sysctl --system'
-        pipe_verbose=1 exec_pipe 'systemctl enable $1' "${_sys_srv}"
-        exec_pipe 'systemctl start "$1"' "${_sys_srv}"
+        if [ "${OS}" = "alpine" ]; then
+            pipe_verbose=1 exec_pipe 'ln -s $1 $2' "/etc/init.d/wg-quick" "/etc/init.d/${_sys_srv}"
+            pipe_verbose=1 exec_pipe 'rc-service $1 start' "${_sys_srv}"
+            pipe_verbose=1 exec_pipe 'rc-update add $1' "${_sys_srv}"
+        else
+            pipe_verbose=1 exec_pipe 'systemctl enable $1' "${_sys_srv}"
+            exec_pipe 'systemctl start "$1"' "${_sys_srv}"
+        fi
     fi
 
     # файл hand_params, дополнительные параметры
@@ -2197,7 +2472,9 @@ wg_install() {
         err "    PostDown = <СкриптОчисткиПравилФайервола.sh>"
         err "    .............."
     fi
-    restart_wg
+    if command -v "${_quick_bin}" >/dev/null 2>&1; then
+        restart_wg
+    fi
     debug "wg_install END =============================================="
 }
 
@@ -2305,7 +2582,6 @@ _parse_peers() {
     debug "_parse_peers END =============================================="
 }
 
-# TODO MARK 1
 # Удаляет клиента из конфига
 # $1 - имя клиента (value из '# NAME = value)
 # $2 - файл конфига (awg0.conf, wg0.conf)
@@ -2374,15 +2650,10 @@ _delete_peer_by_name() {
     return $res
 }
 
-# TODO ПОТОМ УДАЛИТЬ КОММЕНТАРИИ
 # Проверить управляется ли клиент данным скриптом, т.е. можно ли удалять этого клиента или обновлять о нем информацию
 # $1 - имя клиента, должно быть точное совпадение
 # $2 - имя файла конфигурации Wireguard
 check_can_managed_client() {
-    # local _btc="${BEGIN_TITLE_CLIENT}"
-    # local _etc="${END_TITLE_CLIENT}"
-    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
-
     local _name="$1"
     local _file_wg="$2"
 
@@ -2390,51 +2661,20 @@ check_can_managed_client() {
         err "check_can_managed_client: не передано имя клиента, или имя файла конфигурации, или нет файла конфигурации"
         return 1
     fi
-    # # имя клиента не пустое
-    # # shellcheck disable=SC2046
-    # local _s=$(awk -v v1="${_btc}" -v v2="${_etc}" '
-    #     $0 ~ v1 {last_begin = $3; last_str = $3"; "$4}
-    #     $0 ~ v2  && last_begin == $4 {count++; print count") "last_str}
-    # ' "${_file_wg}" | sed -En "s/^[0-9]*\)\s*($1);.*$/\1/p")
-    # # echo "$_s" | sed -En "s/^[0-9]*\)\s*($1);.*$/\1/p"
-    # if [ -z "${_s}" ]; then
-    #     return 1
-    # else
-    #     return 0
-    # fi
     [ -n "$(_parse_peers "${_file_wg}" "managed" "${_name}")" ]
 }
 
-# TODO ПОТОМ УДАЛИТЬ КОММЕНТАРИИ
 # Поиск клиента по имени в файле конфигурации сервера
 # $1 - имя клиента для поиска
 # $2 имя файла настроек сервера ...wg<N>.conf
 search_client() {
-    # local _btc="${BEGIN_TITLE_CLIENT}"
-    # local _etc="${END_TITLE_CLIENT}"
-    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
-    # local _name="$1"
-    # local _file_wg="${2:-"${FILE_CONF_WG}"}"
-    # if [ -n "${_name}" ]; then
-    #     if grep -E "^${_btc}${_name}${_dtc}" "${_file_wg}" > /dev/null; then
-    #         return 0
-    #     else
-    #         return 1
-    #     fi
-    # else
-    #     return 1
-    # fi
     check_can_managed_client "$1" "$2"
 }
 
-# TODO ПОТОМ УДАЛИТЬ
 # Удалить файлы настроек для клиента
 # $1 имя клиента
 # $2 имя файла настроек сервера ...wg<N>.conf
 delete_client_config_serv() {
-    # local _btc="${BEGIN_TITLE_CLIENT}"
-    # local _etc="${END_TITLE_CLIENT}"
-    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
     local _name="$1"
     local _file_wg="${2:-"${FILE_CONF_WG}"}"
     if [ -n "${_name}" ]; then
@@ -2466,9 +2706,6 @@ client_action() {
     local _action="$1"
     local _name="$2"
     debug "_name: ${_name}"
-    # local _btc="${BEGIN_TITLE_CLIENT}"
-    # local _etc="${END_TITLE_CLIENT}"
-    # local _dtc="(${DELIMITER_TITLE_CLIENT}?|$)"
 
     local _file_wg="${FILE_CONF_WG}"
 
@@ -2502,7 +2739,6 @@ client_action() {
             return 1
         fi
         delete_client_config_serv "${_name}" "${_file_wg}"
-        # _delete_peer_by_name "${_name}" "${_file_wg}"
     ;;
     'add')
         # Проверить что передано имя клиента
@@ -2585,18 +2821,18 @@ client_action() {
         dns_list=${dns_list:=${DEF_CLIENT_DNS}}
         debug "client new : dns_list: ${dns_list}"
         # сформировать ключи для клиента
-        local _client_key_priv="$("$name_service" genkey)"
-        local _client_key_pub="$(echo "${_client_key_priv}" | "$name_service" pubkey)"
-        local _client_key_pkey="$("$name_service" genpsk)"
-
-        # # создать файл для клиента
+        local _key_tool
+        if ! _key_tool="$(_get_key_tool)"; then
+            err "client add : Не найдена утилита для генерации ключей (${name_service} или wg)."
+            return 1
+        fi
+        local _client_key_priv="$("${_key_tool}" genkey)"
+        local _client_key_pub="$(printf "%s" "${_client_key_priv}" | "${_key_tool}" pubkey)"
+        local _client_key_pkey="$("${_key_tool}" genpsk)"
+        # имена файлов конфигурации для клиента
         local clnt_cfg="$(_join_path "${path_out}" "${_name}-client.conf")"
         local serv_cfg="$(_join_path "${path_out}" "${_name}-server.conf")"
         local clnt_qrc="$(_join_path "${path_out}" "${_name}-qrcode.png")"
-        # pipe_verbose=1 exec_pipe 'touch "$1"' "${clnt_cfg}"
-        # pipe_verbose=1 exec_pipe 'touch "$1"' "${serv_cfg}"
-        # pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${clnt_cfg}"
-        # pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${serv_cfg}"
 
         # найти клиента с именем ${_name}, и если есть, то сначала удалить строки из wg.conf для его конфигурации
         # и затем создать новые строки
@@ -2670,60 +2906,41 @@ client_action() {
         fi
 
         # сформировать файлы конфигурации для сервера
-        # ###=Client=ASUS_home= Description
         # [Peer]
+        # # NAME = name_client - required
+        # # IP = ip_client - optional
         # PublicKey = $client_key_pub
         # PresharedKey = $client_key_pkey
         # AllowedIPs = 10.16.16.4/32
         # файл конфигурации для сервера в $path_out
-        # local _ip_desc="$( if [ -n "${_ipv4_client}" ]; then echo "${_ipv4_client}"; else echo "${_ipv6_client}"; fi )"
-        # local title_client="### Client ${_name} ${_ip_desc}"
-        # local footer_client="### END Client ${_name} ${_ip_desc}"
-        # debug "title_client: ${title_client}"
-        # debug "footer_client: ${footer_client}"
-        # {
-        #     printf "%s\n" "${title_client}"
-        #     printf "[Peer]\n"
-        #     printf "PublicKey = %s\n" "${_client_key_pub}"
-        #     printf "PresharedKey = %s\n" "${_client_key_pkey}"
-        #     printf "AllowedIPs = %s\n" "${_allowed_ips_srv}"
-        #     printf "%s\n" "${footer_client}"
-        # } >  "${serv_cfg}"
-        local _ip_desc="$( if [ -n "${_ipv4_client}" ]; then echo "${_ipv4_client}"; else echo "${_ipv6_client}"; fi )"
         local _name_client="# NAME = ${_name}"
         local _ip_client="# IP = ${_address}"
         debug "_name_client: ${_name_client}"
         debug "_ip_client: ${_ip_client}"
-        local l1="$(printf "[Peer]\n")"
-        local l2="$(printf "%s\n" "${_name_client}")"
-        local l3="$(printf "%s\n" "${_ip_client}")"
-        local l4="$(printf "PublicKey = %s\n" "${_client_key_pub}")"
-        local l5="$(printf "PresharedKey = %s\n" "${_client_key_pkey}")"
-        local l6="$(printf "AllowedIPs = %s\n" "${_allowed_ips_srv}")"
+        local l1="$(printf "[Peer]")"
+        local l2="$(printf "%s" "${_name_client}")"
+        local l3="$(printf "%s" "${_ip_client}")"
+        local l4="$(printf "PublicKey = %s" "${_client_key_pub}")"
+        local l5="$(printf "PresharedKey = %s" "${_client_key_pkey}")"
+        local l6="$(printf "AllowedIPs = %s" "${_allowed_ips_srv}")"
         {
-            printf "%s" "${l1}"
-            printf "%s" "${l2}"
-            printf "%s" "${l3}"
-            printf "%s" "${l4}"
-            printf "%s" "${l5}"
-            printf "%s" "${l6}"
+            printf "%s\n" "${l1}"
+            printf "%s\n" "${l2}"
+            printf "%s\n" "${l3}"
+            printf "%s\n" "${l4}"
+            printf "%s\n" "${l5}"
+            printf "%s\n" "${l6}"
         } >  "${serv_cfg}"
         # shellcheck disable=2154
         # теперь все тоже самое записать в файл конфигурации для сервера $_file_wg
-        # local l1="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "[Peer]")"
-        # local l2="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${_name_client}")"
-        # local l3="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "${_ip_client}")"
-        # local l4="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "PublicKey = ${_client_key_pub}")"
-        # local l5="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=0 exec_pipe_with_result 'echo "$1"' "PresharedKey = ${_client_key_pkey}")"
-        # local l6="$(pipe_dry_run_ignore="${gpdri}" pipe_verbose=1 exec_pipe_with_result 'echo "$1"' "AllowedIPs = ${_allowed_ips_srv}")"
         if _can_modify_server_conf; then
             {
-                printf "%s" "${l1}"
-                printf "%s" "${l2}"
-                printf "%s" "${l3}"
-                printf "%s" "${l4}"
-                printf "%s" "${l5}"
-                printf "%s" "${l6}"
+                printf "%s\n" "${l1}"
+                printf "%s\n" "${l2}"
+                printf "%s\n" "${l3}"
+                printf "%s\n" "${l4}"
+                printf "%s\n" "${l5}"
+                printf "%s\n" "${l6}"
             } >> "${_file_wg}"
         else
             prefix_msg_line='DRY_RUN ::' msg_color="${PURPLE}" msg "Добавление пира '${_name}' в '${_file_wg}'"
@@ -2818,6 +3035,7 @@ main() {
         show_help
         exit 1
     fi
+    # Разбор аргументов
     local _a_file_params=""
     local _a_file_config=""
     local _a_path_out=""
@@ -2829,26 +3047,56 @@ main() {
     local _a_name_service=""
     local _a_option=""
     local arg2test=""
+    local no_backup=0
+
+    # Нормализация аргументов: превращаем --opt=val и -o=val в два отдельных аргумента (--opt val)
+    if [ "${cmd}" != "test" ]; then
+        local _arg _k _v
+        local _count=$#
+        while [ $_count -gt 0 ]; do
+            _arg="$1"
+            shift
+            _count=$((_count - 1))
+            case "${_arg}" in
+                --[!-=]*=* | -[!-=]*=*)
+                    # Помечаем, что значение пришло через '=', чтобы булевый флаг не съел следующий обычный аргумент
+                    set -- "$@" "${_arg%%=*}" "__EQ__${_arg#*=}"
+                    ;;
+                *)
+                    set -- "$@" "${_arg}"
+                    ;;
+            esac
+        done
+    fi
+
     while [ ${#} -gt 0 ]; do
         case "${1}" in
             -c | --config)
-                _a_file_config="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_file_config="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -p | --params)
-                _a_file_params="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_file_params="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -o | --out-path)
-                _a_path_out="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_path_out="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -w | --wg-path)
-                _a_path_wg="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_path_wg="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --debug)
-                is_debug='1'
+                # is_debug='1'
+                _read_bool_flag is_debug "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -h | --help)
                 show_help
@@ -2856,82 +3104,129 @@ main() {
             ;;
             -6 | --use-ipv6)
                 # TODO пока не реализовано, поэтому use_ipv6 = 0. Не реализовано из-за iptables6
-                use_ipv6='1'
+                # use_ipv6='1'
+                _read_bool_flag use_ipv6 "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             --dry-run)
-                dry_run='1'
+                # dry_run='1'
+                _read_bool_flag dry_run "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -r | --rules-iptables)
-                _a_file_rules_firewall="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_file_rules_firewall="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -d | --hand-params)
-                _a_file_hand_params="${2}"
+                _need_arg $# "$1" || return 1
+                _a_file_hand_params="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -u | --update-args)
                 # флаг, что надо обновить файл с аргументами соответственно текущим аргументам командной строки
-                is_update_file_args=1
+                # is_update_file_args=1
+                _read_bool_flag is_update_file_args "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -a | --action)
-                action="$2"
+                _need_arg $# "$1" || return 1
+                action="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --ip4)
                 # <address/mask>
-                ipv4="$2"
+                _need_arg $# "$1" || return 1
+                ipv4="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --ip6)
                 # <address/mask>
-                ipv6="$2"
+                _need_arg $# "$1" || return 1
+                ipv6="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -e | --allowed_ips | --allowed-ips)
                 # <address/mask>
-                client_allowed_ips="$2"
+                _need_arg $# "$1" || return 1
+                client_allowed_ips="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -m | --mtu)
-                client_mtu="$2"
+                _need_arg $# "$1" || return 1
+                client_mtu="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -n | --name)
                 # <address/mask>
-                client_name="$2"
+                _need_arg $# "$1" || return 1
+                client_name="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -x | --allow-lxc)
                 # флаг, что не блокировать установку WIREGUARD в контейнеры и VM LXD"
-                allow_lxc=1
+                # allow_lxc=1
+                _read_bool_flag allow_lxc "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -i | --wg-nic)
                 # <nic_name_arg>    - имя интерфейса сервера WIREGUARD"
-                nic_name_arg="$2"
+                _need_arg $# "$1" || return 1
+                nic_name_arg="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --dns)
                 # <dns1,dns2>   - список ip адресов DNS"
-                dns_list="$2"
+                _need_arg $# "$1" || return 1
+                dns_list="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --all)
                 #   - получить список всех клиентов, не только управляемых"
-                list_all=1
+                # list_all=1
+                _read_bool_flag list_all "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             -k | --keepalive)
-                keepalive="$2"
+                _need_arg $# "$1" || return 1
+                keepalive="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -s | --service)
-                _a_name_service="$(_trim "$2")"
+                _need_arg $# "$1" || return 1
+                _a_name_service="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -t | --option)
-                _a_option="$2"
+                _need_arg $# "$1" || return 1
+                _a_option="$(_trim "${2#__EQ__}")"
                 debug "Парсить опции $_a_option"
                 parse_options "$_a_option" "ARG_"
                 shift
+            ;;
+            -U | --update-pkg)
+                # update_pkg=1
+                _read_bool_flag update_pkg "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
+            ;;
+            -B | --no-backup)
+                # no_backup=1
+                _read_bool_flag no_backup "$2"
+                _rc=$?
+                [ $_rc -eq 2 ] && return 1
+                [ $_rc -eq 0 ] && shift                
             ;;
             *)
                 if [ ! "$cmd" = "test" ]; then
@@ -2944,6 +3239,10 @@ main() {
         esac
         shift 1
     done
+    debug "Инициализация..."
+    update_pkg="${update_pkg:-0}"
+    is_update_file_args="${is_update_file_args:-0}"
+    local _def_path_wg="/etc/wireguard"
 
     # Тестирование
     #shellcheck disable=2086
@@ -2952,9 +3251,31 @@ main() {
         return $?
     fi
 
-    # Установить пакеты, требующиеся для работы скрипта, отладочных сообщений нет совсем
-    # установятся они до инициализации аргументов
-    debug "Инициализация...\n"
+    # Синхронизируем аргументы и файл сохраненных аргументов
+    file_args="$(_add_current_dot "${file_args}")"
+    mkdir -p "$(dirname "${file_args}")" > /dev/null
+    if [ -f "${file_args}" ]; then
+        # shellcheck source=/dev/null
+        . "${file_args}"
+    fi
+    ### name_service
+    name_service="${_a_name_service:-${name_service:-wg}}"
+    [ "${name_service}" = "awg" ] && _def_path_wg="/etc/amnezia/amneziawg"
+
+# TODO потом псоле провенрок удалить
+    # # Блокируем install и prepare для awg на Alpine Linux
+    # # if [ "${name_service}" = "awg" ] && { [ "${cmd}" = "install" ] || [ "${cmd}" = "prepare" ]; }; then
+    # if [ "${name_service}" = "awg" ] && { [ "${cmd}" = "install" ]; }; then
+    #     local _chk_os
+    #     _chk_os="$(get_item_str "$(check_os 2)" "id")"
+    #     if [ "${_chk_os}" = "alpine" ]; then
+    #         err "Установка и настройка сервиса AmneziaWG (awg) на Alpine Linux не поддерживается."
+    #         err "Используйте Debian/Ubuntu или выберите стандартный WireGuard (-s wg)."
+    #         exit 1
+    #     fi
+    # fi
+
+    # Установить пакеты, требующиеся для работы скрипта
     # local r="$(check_os 2)"
     # проверка $cmd, что это не client, для client нет смысла в init_os
     if [ "${cmd}" != "client" ]; then
@@ -2966,20 +3287,11 @@ main() {
             init_os
         fi
     fi
-    debug "Инициализация закончилась...\n"
 
-    is_update_file_args="${is_update_file_args:-0}"
-    file_args="$(_add_current_dot "${file_args}")"
-    mkdir -p "$(dirname "${file_args}")" > /dev/null
-    if [ -f "${file_args}" ]; then
-        # shellcheck source=/dev/null
-        . "${file_args}"
-    fi
+    debug "Инициализация закончилась..."
 
     ### Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
     ### path_wg
-    local _def_path_wg="/etc/wireguard"
-    [ "${_a_name_service}" = "awg" ] && _def_path_wg="/etc/amnezia/amneziawg"
     local _a_path_wg="$(realpath -m "$(_add_current_dot "${_a_path_wg:-${path_wg:-${_def_path_wg}}}")")"
     set_var path_wg "${path_wg}" "${_a_path_wg}"
     ### file_config
@@ -2988,8 +3300,6 @@ main() {
     # 2-й вариант, относительный --config клеится к path_wg, как params.conf
     temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_file_config:-${file_config:-$VARS_FOR_INSTALL}}")")"
     _a_file_config="$(realpath -m "${temp_path}")"
-    ### name_service
-    _a_name_service="${_a_name_service:-${name_service:-wg}}"
     ### file_params
     local temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_file_params:-${file_params:-$VARS_PARAMS}}")")"
     local _a_file_params="$(realpath -m "${temp_path}")"
@@ -3002,7 +3312,6 @@ main() {
     local _a_file_rules_firewall="$(_add_current_dot "${_a_file_rules_firewall:-./iptables/default-iptables.rules}")"
     set_var keepalive "0" "${keepalive}"
     set_var file_config "${file_config}" "${_a_file_config}"
-    set_var name_service "${name_service}" "${_a_name_service}"
     set_var file_params "${file_params}" "${_a_file_params}"
     set_var file_hand_params "${file_hand_params}" "${_a_file_hand_params}"
     set_var path_out "${path_out}" "${_a_path_out}"
@@ -3079,6 +3388,7 @@ main() {
     debug "list_all____________: ${list_all}"
     debug "keepalive___________: ${keepalive}"
     debug "name_service________: ${name_service}"
+    debug "update_pkg__________: ${update_pkg}"
 
     # создать каталоги
     local path_file_params="$(dirname "${file_params}")"
@@ -3124,6 +3434,16 @@ main() {
     debug "INST_SERVER_WG_IPV6_MASK____: ${INST_SERVER_WG_IPV6_MASK}"
     # INST_CLIENT_DNS
 
+    # Автоматическое резервное копирование перед изменяющими командами (отключается через --no-backup)
+    if [ "${no_backup}" != "1" ]; then
+        if [ "${cmd}" != "client" ] || { [ "${action}" != "list" ] && [ "${action}" != "l" ] && [ "${action}" != "count" ] && [ "${action}" != "c" ]; }; then
+            if ! _backup_configs; then
+                err "Прерывание работы из-за ошибки резервного копирования (используйте --no-backup для пропуска)."
+                return 1
+            fi
+        fi
+    fi
+
     case "$cmd" in
         "install")
             # Проверить что из под root и в противном случае прервать выполнение
@@ -3131,7 +3451,7 @@ main() {
             # Проверить что выполняется в поддерживаемой OS, в противном случае прервать выполнение
             if ! check_os > /dev/null ; then
                 err "Прервать выполнение: ОС не поддерживается" >&2
-                exit 1
+                return 1
             fi
             local os_data="$(check_os)"
             ID="$(get_item_str "${os_data}" 'id')"
@@ -3153,7 +3473,7 @@ main() {
                 . "${file_params}"
             else
                 err "Файл параметров '${file_params}' отсутствует! Выполните команду install."
-                exit 1
+                return 1
             fi
             # заменить переменные соответсвующими значениями переданными через аргументы командной строки, если они есть
             # WIREGUARD SERVER IPv4/MASK
@@ -3198,6 +3518,8 @@ main() {
 #### Начало скрипта ####
 ########################
 
+update_pkg=0
+
 main "$@"
 
-exit
+exit $?

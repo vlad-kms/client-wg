@@ -1,0 +1,49 @@
+# Пример файла параметров сервера (params.conf)
+# Генерируется автоматически командой: ./wg-mgr.sh install ...
+# Не храните реальный params.conf с приватными ключами в публичном репозитории!
+
+SERVER_PUB_NIC='eth0'
+SERVER_PUB_IP='203.0.113.10'
+SERVER_WG_NIC='awg0'
+SERVER_WG_IPV4='10.9.8.1'
+SERVER_WG_IPV4_MASK='24'
+SERVER_WG_IPV6=''
+SERVER_WG_IPV6_MASK=''
+SERVER_PORT='44321'
+SERVER_PRIV_KEY='REPLACE_WITH_SERVER_PRIVATE_KEY='
+SERVER_PUB_KEY='REPLACE_WITH_SERVER_PUBLIC_KEY='
+CLIENT_DNS='1.1.1.1,1.0.0.1'
+ALLOWED_IPS='0.0.0.0/0'
+CLIENT_MTU='1280'
+
+# --- Параметры обфускации AmneziaWG (AWG) ---
+# Общие (должны совпадать на сервере и клиентах)
+AWG_S1='42'
+AWG_S2='88'
+AWG_S3='31'
+AWG_S4='64'
+AWG_H1='1482910452'
+AWG_H2='2819401283'
+AWG_H3='3591028471'
+AWG_H4='1928374655'
+AWG_HeaderProtectionKey='REPLACE_WITH_AWG_HEADER_PROTECTION_KEY='
+AWG_RandomTrailers='on'
+
+# Клиентские (могут переопределяться индивидуально через -t "AWG_...=...")
+AWG_Jc='5'
+AWG_Jmin='64'
+AWG_Jmax='512'
+AWG_I1='<b 0xc00000000108><r 16><b 0x00010000><r 64>'
+AWG_I2=''
+AWG_I3=''
+AWG_I4=''
+AWG_I5=''
+AWG_ContentPaddingAddition='32-128'
+AWG_DisableCookies='on'
+
+# Сессионные таймеры (пустые значения = константы AWG по умолчанию)
+AWG_RekeyAfterTime=''
+AWG_RekeyTimeout=''
+AWG_RejectAfterTime=''
+AWG_KeepaliveTimeout=''
+AWG_MaxHandshakeAttempts=''
