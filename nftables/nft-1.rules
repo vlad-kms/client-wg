@@ -1,0 +1,278 @@
+#!/bin/sh
+# shellcheck disable=SC2059
+# shellcheck disable=SC2086
+# shellcheck disable=SC2154
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Пожалуйста, запустите с правами root (sudo)" >&2
+  exit 1
+fi
+
+action="$1"
+case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+  d|del|delete|destroy) action='del' ;;
+  a|add|i|init)         action='add' ;;
+  *)                    action='' ;;
+esac
+
+if [ -z "$action" ]; then
+  echo "Должна быть указана обязательная команда: add(a,init,i) или del(d,delete,destroy)" >&2
+  exit 1
+fi
+
+DEFAULT_ROUTE="$(ip r | grep 'default' | grep -o 'via [0-9.]*' | awk '{print $2}')"
+DEFAULT_ROUTE="${DEFAULT_ROUTE:-$PROVIDER_GW_IP}"
+
+for var in SERVER_PUB_NIC SERVER_WG_NIC SERVER_PORT SSH_PORT; do
+  eval "_v=\${${var}:-}"
+  if [ -z "$_v" ]; then
+    echo "Ошибка: Не определена обязательная переменная: $var" >&2
+    exit 1
+  fi
+done
+
+awg_table="wg_${SERVER_WG_NIC}"
+awg_table_arp="wg_arp_${SERVER_WG_NIC}"
+host_guard_table="wg_host_guard"
+awg_priority=10
+awg_counter="${NFT_COUNTER}"
+
+nat_net="${NFT_NAT_NET}"
+if [ -n "${WG_NET}" ] && [ -n "${nat_net}" ]; then
+  nat_net="${WG_NET}, ${nat_net}"
+elif [ -n "${WG_NET}" ]; then
+  nat_net="${WG_NET}"
+fi
+
+max_parallel_conn_ssh=3
+mark_inet=0x100
+mask_not_inet=$(( (~mark_inet) & 0xFFFFFFFF ))
+mark_vpn=0x200
+mark_trust_wan=1
+mark_trust_vpn=2
+
+tmpfile="$(mktemp)"
+tmpfile_bak=""
+trap 'rm -f "$tmpfile" "$tmpfile_bak"' EXIT INT TERM
+
+get_rule_element_set() {
+  [ -n "$1" ] && [ -n "$2" ] && printf "add element %s { %s }" "$1" "$2"
+}
+
+dnat2acl() {
+  [ -z "$1" ] && return 0
+  printf "%s\n" "$1" | tr ',' '\n' | grep -v '^[[:space:]]*$' | \
+    sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+//g; s/^([a-z]+)\.([0-9]+):([0-9.]+)\.([0-9]+)$/  \3 . \1 . \4 : accept,/' | \
+    sed '$ s/,$//'
+}
+
+destroy_awg_table() {
+  if [ -n "${NFT_FILENAME_CUSTOM_RULES}" ] && [ -n "${dir_conf}" ] && [ -f "${dir_conf}/${NFT_FILENAME_CUSTOM_RULES}" ]; then
+    # shellcheck source=/dev/null
+    ( action="del"; . "${dir_conf}/${NFT_FILENAME_CUSTOM_RULES}" )
+  fi
+  [ "${ONLY_CUSTOM:-}" = "1" ] && return 0
+
+  nft delete table arp "$awg_table_arp" 2>/dev/null || true
+  nft delete table inet "$awg_table" 2>/dev/null || true
+
+  if ! ip -o link show type wireguard 2>/dev/null | grep -vq " ${SERVER_WG_NIC}:"; then
+    nft delete table inet "$host_guard_table" 2>/dev/null || true
+  fi
+}
+
+init_nft() {
+  local suffix_arp="# "
+  [ "$NFT_USE_ARP_TABLE" = "1" ] && suffix_arp=""
+
+  local all_wg_services="${WG_PROTO:-udp} . ${SERVER_PORT}"
+  if [ -n "${dir_conf}" ] && [ -d "${dir_conf}" ]; then
+    local _cfg _p
+    for _cfg in "${dir_conf}"/*.conf; do
+      [ -f "${_cfg}" ] || continue
+      _p="$(sed -En 's/^[[:space:]]*ListenPort[[:space:]]*=[[:space:]]*([0-9]+).*$/\1/p' "${_cfg}" | head -n 1)"
+      [ -n "${_p}" ] && [ "${_p}" != "${SERVER_PORT}" ] && all_wg_services="${all_wg_services}, ${WG_PROTO:-udp} . ${_p}"
+    done
+  fi
+
+  cat > "$tmpfile" << EOF
+# 1. Атомарный сброс таблиц текущего интерфейса (${SERVER_WG_NIC}) и защиты хоста
+add table inet $awg_table
+delete table inet $awg_table
+add table arp $awg_table_arp
+delete table arp $awg_table_arp
+add table inet $host_guard_table
+delete table inet $host_guard_table
+
+# 2. ARP-таблица (при NFT_USE_ARP_TABLE=1)
+${suffix_arp}add table arp $awg_table_arp
+${suffix_arp}add chain arp $awg_table_arp input  { type filter hook input priority filter - $awg_priority; policy drop; }
+${suffix_arp}add chain arp $awg_table_arp output { type filter hook output priority filter - $awg_priority; policy accept; }
+$(if [ "$NFT_USE_ARP_TABLE" = "1" ] && [ -n "$DEFAULT_ROUTE" ] && [ -n "${PROVIDER_GW_MAC}" ]; then
+  printf "add rule arp %s input iifname \"%s\" arp saddr ip \"%s\" arp saddr ether \"%s\" accept\n" \
+    "$awg_table_arp" "$SERVER_PUB_NIC" "$DEFAULT_ROUTE" "$PROVIDER_GW_MAC"
+fi)
+${suffix_arp}add rule arp $awg_table_arp input iifname "$SERVER_PUB_NIC" arp operation request accept
+
+# 3. ЕДИНАЯ ТАБЛИЦА ИНТЕРФЕЙСА ${SERVER_WG_NIC} (mangle + filter + nat/dnat)
+add table inet $awg_table
+
+# --- Множества и словари
+add set inet $awg_table awg_nat_net       { type ipv4_addr; flags interval; }
+add set inet $awg_table nat_inet_drop     { type ipv4_addr; flags interval; }
+add set inet $awg_table awg_vpn           { type ipv4_addr; flags interval; }
+add set inet $awg_table awg_vpn_only      { type ipv4_addr; flags interval; }
+add set inet $awg_table awg_trust_vpn     { type ipv4_addr; flags interval; }
+add set inet $awg_table awg_services_vpn  { type inet_proto . inet_service; flags interval; }
+
+add map inet $awg_table map_forward_acl_before_dnat { type ipv4_addr . inet_proto . inet_service : verdict; flags interval; }
+add map inet $awg_table map_forward_acl_dnat        { type ipv4_addr . inet_proto . inet_service : verdict; flags interval; }
+add map inet $awg_table map_forward_acl_after_dnat  { type ipv4_addr . inet_proto . inet_service : verdict; flags interval; }
+add map inet $awg_table map_dnat                    { type inet_proto . inet_service : ipv4_addr . inet_service; flags interval; }
+
+$(get_rule_element_set "inet $awg_table awg_nat_net" "$nat_net")
+$(get_rule_element_set "inet $awg_table nat_inet_drop" "$NFT_LIST_INET_DROP")
+$(get_rule_element_set "inet $awg_table awg_vpn" "$NFT_LIST_VPN")
+$(get_rule_element_set "inet $awg_table awg_vpn_only" "$NFT_LIST_VPN_ONLY")
+$(get_rule_element_set "inet $awg_table awg_trust_vpn" "$NFT_LIST_TRUST_VPN")
+$(get_rule_element_set "inet $awg_table awg_services_vpn" "$NFT_ALLOWED_SERVICES_VPN")
+$(get_rule_element_set "inet $awg_table map_forward_acl_before_dnat" "${NFT_MAP_FORWARD_ACL_BEFORE_DNAT}")
+$(get_rule_element_set "inet $awg_table map_forward_acl_dnat" "${NFT_MAP_FORWARD_ACL_DNAT}")
+$(get_rule_element_set "inet $awg_table map_forward_acl_after_dnat" "${NFT_MAP_FORWARD_ACL_AFTER_DNAT}")
+$(get_rule_element_set "inet $awg_table map_dnat" "${NFT_MAP_DNAT}")
+
+# --- Цепочка 1: Маркировка пакетов (prerouting_mangle)
+add chain inet $awg_table prerouting_mangle { type filter hook prerouting priority mangle - $awg_priority; policy accept; }
+add rule inet $awg_table prerouting_mangle iifname "$SERVER_WG_NIC" ip saddr @awg_nat_net   ct state new ${awg_counter} ct mark set ${mark_inet}
+add rule inet $awg_table prerouting_mangle iifname "$SERVER_WG_NIC" ip saddr @awg_vpn       ct state new ${awg_counter} ct mark set ct mark | ${mark_vpn}
+add rule inet $awg_table prerouting_mangle iifname "$SERVER_WG_NIC" ip saddr @awg_vpn_only  ct state new ${awg_counter} ct mark set ct mark | ${mark_vpn}
+add rule inet $awg_table prerouting_mangle iifname "$SERVER_WG_NIC" ip saddr @nat_inet_drop ct state new ${awg_counter} ct mark set ct mark & ${mask_not_inet}
+add rule inet $awg_table prerouting_mangle iifname "$SERVER_WG_NIC" ip saddr @awg_vpn_only  ct state new ${awg_counter} ct mark set ct mark & ${mask_not_inet}
+add rule inet $awg_table prerouting_mangle iifname "$SERVER_WG_NIC" ip saddr @awg_trust_vpn ct state new ${awg_counter} ct mark set ct mark | ${mark_trust_vpn}
+add rule inet $awg_table prerouting_mangle iifname "$SERVER_WG_NIC" ${awg_counter} meta mark set ct mark
+
+# --- Цепочка 2: Проброс портов DNAT (prerouting_nat)
+add chain inet $awg_table prerouting_nat { type nat hook prerouting priority dstnat; policy accept; }
+$(if [ -n "${NFT_MAP_DNAT}" ]; then
+  printf "add rule inet %s prerouting_nat iifname \"%s\" %s dnat ip to ip protocol . th dport map @map_dnat\n" \
+    "$awg_table" "$SERVER_PUB_NIC" "$awg_counter"
+fi)
+
+# --- Цепочка 3: Входящие на интерфейс (input)
+add chain inet $awg_table input { type filter hook input priority filter - $awg_priority; policy accept; }
+add rule inet $awg_table input iifname "$SERVER_PUB_NIC" ${WG_PROTO:-udp} dport $SERVER_PORT ${awg_counter} accept
+add rule inet $awg_table input iifname "$SERVER_WG_NIC" udp dport 53 ct state new ${awg_counter} accept
+add rule inet $awg_table input iifname "$SERVER_WG_NIC" tcp dport 53 ct state new ${awg_counter} accept
+add rule inet $awg_table input iifname "$SERVER_WG_NIC" ct state new ct mark & ${mark_trust_vpn} == ${mark_trust_vpn} ${awg_counter} accept
+add rule inet $awg_table input iifname "$SERVER_WG_NIC" meta l4proto . th dport @awg_services_vpn ct state new ${awg_counter} accept
+
+# --- Цепочка 4: Маршрутизация туннеля (forward)
+add chain inet $awg_table forward { type filter hook forward priority filter - $awg_priority; policy accept; }
+add rule inet $awg_table forward iifname "$SERVER_WG_NIC" ${awg_counter} tcp flags syn tcp option maxseg size set rt mtu
+add rule inet $awg_table forward oifname "$SERVER_WG_NIC" ${awg_counter} tcp flags syn tcp option maxseg size set rt mtu
+add rule inet $awg_table forward iifname "$SERVER_WG_NIC" ct state established,related ${awg_counter} accept
+add rule inet $awg_table forward oifname "$SERVER_WG_NIC" ct state established,related ${awg_counter} accept
+add rule inet $awg_table forward iifname "$SERVER_WG_NIC" ct state new ct mark & ${mark_trust_vpn} == ${mark_trust_vpn} ${awg_counter} accept
+add rule inet $awg_table forward iifname "$SERVER_PUB_NIC" oifname "$SERVER_WG_NIC" ip daddr . ip protocol . th dport vmap @map_forward_acl_before_dnat ${awg_counter}
+add rule inet $awg_table forward iifname "$SERVER_PUB_NIC" oifname "$SERVER_WG_NIC" ip daddr . ip protocol . th dport vmap @map_forward_acl_dnat ${awg_counter}
+add rule inet $awg_table forward iifname "$SERVER_PUB_NIC" oifname "$SERVER_WG_NIC" ip daddr . ip protocol . th dport vmap @map_forward_acl_after_dnat ${awg_counter}
+add rule inet $awg_table forward iifname "$SERVER_WG_NIC" oifname "$SERVER_PUB_NIC" ct mark & ${mark_inet} == ${mark_inet} ${awg_counter} accept
+add rule inet $awg_table forward iifname "$SERVER_WG_NIC" oifname "$SERVER_WG_NIC"  ct mark & ${mark_vpn} == ${mark_vpn}   ${awg_counter} accept
+
+# --- Цепочка 5: Исходящий NAT (postrouting_nat)
+add chain inet $awg_table postrouting_nat { type nat hook postrouting priority srcnat; policy accept; }
+add rule inet $awg_table postrouting_nat ip saddr @awg_nat_net oifname "$SERVER_PUB_NIC" ${awg_counter} masquerade
+
+# 4. ОБЩАЯ ЗАЩИТА ХОСТА ($host_guard_table)
+add table inet $host_guard_table
+add set inet $host_guard_table awg_portscan         { type ipv4_addr; flags dynamic, timeout; size 65535; timeout 24h; }
+add set inet $host_guard_table awg_ssh_ban          { type ipv4_addr; flags dynamic, timeout; size 65535; timeout 2h; }
+add set inet $host_guard_table awg_trust_wan        { type ipv4_addr; flags interval; }
+add set inet $host_guard_table awg_services_ext     { type inet_proto . inet_service; flags interval; }
+add set inet $host_guard_table awg_services_ext_not { type inet_proto . inet_service; flags interval; }
+add set inet $host_guard_table ssh_limit            { type ipv4_addr; flags dynamic; }
+add map inet $host_guard_table map_allowed_service_src { type ipv4_addr . inet_proto . inet_service : verdict; flags interval; }
+
+$(get_rule_element_set "inet $host_guard_table awg_trust_wan" "$NFT_LIST_TRUST_WAN")
+$(get_rule_element_set "inet $host_guard_table awg_services_ext" "$NFT_ALLOWED_SERVICES")
+$(get_rule_element_set "inet $host_guard_table awg_services_ext_not" "$NFT_ALLOWED_SERVICES")
+$(get_rule_element_set "inet $host_guard_table awg_services_ext_not" "$all_wg_services")
+$(get_rule_element_set "inet $host_guard_table awg_services_ext_not" "tcp . ${SSH_PORT}")
+$(get_rule_element_set "inet $host_guard_table map_allowed_service_src" "${NFT_MAP_ALLOWED_SERVICE_SRC}")
+
+add chain inet $host_guard_table logdrop
+add rule  inet $host_guard_table logdrop ${awg_counter} log prefix "DROPPED: "
+add rule  inet $host_guard_table logdrop ${awg_counter} drop
+
+add chain inet $host_guard_table scan_port
+add rule inet $host_guard_table scan_port tcp flags fin / fin,ack ${awg_counter} add @awg_portscan { ip saddr timeout 24h } ${awg_counter} jump logdrop
+add rule inet $host_guard_table scan_port tcp flags fin,syn,rst,psh,ack,urg / fin,syn,rst,psh,ack,urg add @awg_portscan { ip saddr timeout 24h } ${awg_counter} jump logdrop
+add rule inet $host_guard_table scan_port tcp flags ! fin,syn,rst,psh,ack,urg add @awg_portscan { ip saddr timeout 24h } ${awg_counter} jump logdrop
+add rule inet $host_guard_table scan_port iifname "$SERVER_PUB_NIC" ip saddr . ip protocol . th sport vmap @map_allowed_service_src ${awg_counter}
+add rule inet $host_guard_table scan_port iifname "$SERVER_PUB_NIC" meta l4proto . th dport != @awg_services_ext_not add @awg_portscan { ip saddr timeout 24h } ${awg_counter} drop
+add rule inet $host_guard_table scan_port tcp dport $SSH_PORT ct state new add @ssh_limit { ip saddr ct count over ${max_parallel_conn_ssh} } counter reject
+add rule inet $host_guard_table scan_port tcp dport $SSH_PORT ct state new ${awg_counter} meter ssh_meter { ip saddr timeout 30s limit rate over ${max_parallel_conn_ssh}/minute } ${awg_counter} add @awg_ssh_ban { ip saddr timeout 4h } drop
+add rule inet $host_guard_table scan_port ${awg_counter} return
+
+add chain inet $host_guard_table input   { type filter hook input   priority filter; policy drop; }
+add chain inet $host_guard_table forward { type filter hook forward priority filter; policy drop; }
+add chain inet $host_guard_table output  { type filter hook output  priority filter; policy accept; }
+
+add rule inet $host_guard_table input iif "lo" ${awg_counter} accept
+add rule inet $host_guard_table input ct state established,related ${awg_counter} accept
+add rule inet $host_guard_table input ip saddr @awg_portscan ${awg_counter} reject with icmp port-unreachable
+add rule inet $host_guard_table input ip saddr @awg_ssh_ban  ${awg_counter} reject with icmp port-unreachable
+add rule inet $host_guard_table input ip protocol icmp icmp type { destination-unreachable, time-exceeded, parameter-problem, echo-request, echo-reply } limit rate 5/second accept
+add rule inet $host_guard_table input meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, echo-request } limit rate 5/second accept
+add rule inet $host_guard_table input ct state invalid ${awg_counter} drop
+add rule inet $host_guard_table input iifname "$SERVER_PUB_NIC" ip saddr @awg_trust_wan tcp dport ${SSH_PORT} ct state new ${awg_counter} accept
+add rule inet $host_guard_table input iifname "$SERVER_PUB_NIC" ip saddr != @awg_trust_wan ${awg_counter} jump scan_port
+add rule inet $host_guard_table input iifname "$SERVER_PUB_NIC" ct state new tcp dport ${SSH_PORT} ${awg_counter} accept
+add rule inet $host_guard_table input iifname "$SERVER_PUB_NIC" meta l4proto . th dport @awg_services_ext ct state new ${awg_counter} accept
+
+add rule inet $host_guard_table forward ct state established,related ${awg_counter} accept
+add rule inet $host_guard_table forward ct state invalid ${awg_counter} drop
+add rule inet $host_guard_table forward ip saddr @awg_portscan ${awg_counter} reject with icmp port-unreachable
+add rule inet $host_guard_table forward ip saddr @awg_ssh_ban  ${awg_counter} reject with icmp port-unreachable
+
+$(if [ -n "$FLAG_REMOVE_BAN_AFTER_RESPONSE" ] && [ "$FLAG_REMOVE_BAN_AFTER_RESPONSE" != "0" ]; then
+  printf "add rule inet %s output oifname \"%s\" %s sport %s delete @awg_portscan { ip daddr } %s accept\n" \
+    "$host_guard_table" "$SERVER_PUB_NIC" "${WG_PROTO:-udp}" "$SERVER_PORT" "$awg_counter"
+fi)
+EOF
+
+  if ! nft -c -f "$tmpfile" >/dev/null 2>&1; then
+    echo "Ошибка в синтаксисе правил nftables!" >&2
+    nft -c -f "$tmpfile" >&2
+    exit 1
+  fi
+
+  tmpfile_bak="$(mktemp /tmp/nft_backup.XXXXXX)"
+  nft list ruleset > "$tmpfile_bak"
+
+  if ! nft -f "$tmpfile"; then
+    echo "Ошибка применения правил! Восстанавливаем бэкап..." >&2
+    nft flush ruleset
+    nft -f "$tmpfile_bak"
+    exit 1
+  fi
+
+  if [ -n "${NFT_FILENAME_CUSTOM_RULES}" ] && [ -n "${dir_conf}" ] && [ -f "${dir_conf}/${NFT_FILENAME_CUSTOM_RULES}" ]; then
+    # shellcheck source=/dev/null
+    ( action="add"; . "${dir_conf}/${NFT_FILENAME_CUSTOM_RULES}" )
+  fi
+  echo "Правила nftables для интерфейса ${SERVER_WG_NIC} успешно применены."
+}
+
+if [ "$action" = "del" ]; then
+  destroy_awg_table
+elif [ "$action" = "add" ]; then
+  NFT_MAP_FORWARD_ACL_DNAT="$(dnat2acl "${NFT_MAP_DNAT}")"
+  if [ -n "${SERVER_WG_NIC}" ] && ip l | grep -q -E ":\s*${SERVER_WG_NIC}:" && \
+    command -v resolvectl >/dev/null 2>&1 && systemctl is-active systemd-resolved >/dev/null 2>&1; then
+    [ -n "${NFT_DNS_LOCALNET}" ] && resolvectl dns "${SERVER_WG_NIC}" "${NFT_DNS_LOCALNET}"
+    # shellcheck disable=SC2086
+    [ -n "${NFT_SEARCH_DOMAIN_LOCALNET}" ] && resolvectl domain "${SERVER_WG_NIC}" ${NFT_SEARCH_DOMAIN_LOCALNET}
+  fi
+  init_nft
+fi
