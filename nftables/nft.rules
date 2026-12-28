@@ -2,7 +2,7 @@ werqwerqwer
 weqrqwer
 qwerqw3r
 
-#!/bin/bash
+#!/bin/sh
 
 awg_table=awg_table
 awg_table_arp=awg_table_arp
@@ -206,7 +206,8 @@ dnat2acl_1() {
       }
     }'
   )
-  echo -e "$output"
+  # echo -e "$output"
+  printf "%b\n" "$output"
 }
 
 dnat2acl() {
@@ -221,7 +222,8 @@ dnat2acl() {
       ' | \
       sed '$ s/,$//')
   local output="\n${output}\n"
-  echo -e "$output"
+  # echo -e "$output"
+  printf "%b\n" "$output"
 }
 
 # ==================================================================================================================================================
@@ -609,10 +611,10 @@ destroy_awg_table() {
   hn="$(get_handle_elem "jump $name_chain_awg_input" "chain $family $std_table_filter input")"
   #echo "handle awg_input: $is_awg_input"
   #echo -e "rule jump awg_input:\n$hn\n"
-  if [[ -n "$hn" ]] && [[ -n $handle_awg_input ]]; then
+  if [ -n "$hn" ] && [ -n $handle_awg_input ]; then
     echo "$hn" | xargs -I {} nft delete rule $family $std_table_filter input handle {};
   fi
-  if [[ -n $handle_awg_input ]]; then
+  if [ -n $handle_awg_input ]; then
     echo "$handle_awg_input" | xargs -I {} nft delete chain $family $std_table_filter handle {};
   fi
   # удалить вызов chain $name_chain_awg_forward из $std_table_filter.forward
@@ -620,21 +622,21 @@ destroy_awg_table() {
   hn="$(get_handle_elem "jump $name_chain_awg_forward" "chain $family $std_table_filter forward")"
   #echo "handle awg_forward: $is_awg_forward"
   #echo -e "rule jump awg_forward:\n$hn\n"
-  if [[ -n "$hn" ]] && [[ -n $handle_awg_forward ]]; then
+  if [ -n "$hn" ] && [ -n $handle_awg_forward ]; then
     echo "$hn" | xargs -I {} nft delete rule $family $std_table_filter forward handle {};
   fi
-  if [[ -n $handle_awg_forward ]]; then
+  if [ -n $handle_awg_forward ]; then
     echo "$handle_awg_forward" | xargs -I {} nft delete chain $family $std_table_filter handle {};
   fi
   # ip $std_table_nat prerouting: удалить правило DNAT
   handle_nat_prerouting="$(get_handle_elem "chain prerouting" "chain ip $std_table_nat prerouting")"
   hn="$(get_handle_elem "dnat ip to ip protocol . th dport map @$name_map_dnat" "chain ip $std_table_nat prerouting")"
-  if [[ -n "$hn" ]] && [[ -n $handle_nat_prerouting ]]; then
+  if [ -n "$hn" ] && [ -n $handle_nat_prerouting ]; then
     echo "$hn" | xargs -I {} nft delete rule ip $std_table_nat prerouting handle {};
   fi
   # ip $std_table_nat: удалить map $name_map_dnat
   # hn="$(get_handle_elem "map $name_map_dnat" "table ip $std_table_nat")"
-  # if [[ -n "$hn" ]] && [[ -n $handle_nat_prerouting ]]; then
+  # if [ -n "$hn" ] && [ -n $handle_nat_prerouting ]; then
   #   nft delete map ip $std_table_nat $name_map_dnat;
   # fi
   # chain $name_chain_awg_input
@@ -763,7 +765,8 @@ destroy_awg_table() {
 #######################################################
 #######################################################
 #######################################################
-if [ "$EUID" -ne 0 ]; then
+# if [ "$EUID" -ne 0 ]; then
+IF [ "$(id -u)" -ne 0 ]; then
   echo "Пожалуйста, запустите с правами root (sudo)"
   exit 1
 fi

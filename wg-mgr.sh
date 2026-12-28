@@ -810,7 +810,7 @@ install_packages() {
             if [ -z "$(ls -A /var/lib/apt/lists 2>/dev/null)" ]; then
                 _update_pkg_index
             fi
-            local _cmd_='DEBIAN_FRONTEND=noninteractive apt-get install -y'
+            local _cmd_='env DEBIAN_FRONTEND=noninteractive apt-get install -y'
         elif [ "${OS}" = 'alpine' ]; then
             if [ -z "$(ls -A /var/cache/apk 2>/dev/null)" ] && [ ! -f /lib/apk/db/scripts.tar ]; then
                 _update_pkg_index
@@ -820,7 +820,7 @@ install_packages() {
             local _cmd_=''
         fi
         if [ -n "${_cmd_}" ]; then
-            debug "install_packages, выполняемая команда: ${_cmd_} ($ttt)"
+            debug "install_packages, выполняемая команда: ${_cmd_} $ttt"
             pipe_verbose=1 exec_pipe '$1 $2' "${_cmd_}" "${ttt}"
             # или можно так
             # local _cmd_='apk add $1' || local _cmd_='apt-get install -y $1'

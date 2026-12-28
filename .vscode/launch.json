@@ -38,10 +38,10 @@
         {
             "type": "bashdb",
             "request": "launch",
-            "name": "wg-mgr install",
+            "name": "INSTALL wg-mgr",
             "cwd": "${workspaceFolder}",
             "program": "${workspaceFolder}/wg-mgr.sh",
-            "args": ["install", "-c", "c13.conf", "--debug", "-i", "wg13", "-w", "./wg-temp/d01.home.lan", "-t", "SSH_PORT=222", "--service", "wg"]
+            "args": ["install", "--debug", "-i", "wg13", "-w", "./wg-temp/d01.home.lan", "-t", "SSH_PORT=222", "--service", "wg"]
         },
         {
             "type": "bashdb",
