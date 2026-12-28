@@ -48,6 +48,7 @@ max_parallel_conn_ssh=3
 mark_inet=0x100
 mask_not_inet=$(( (~mark_inet) & 0xFFFFFFFF ))
 mark_vpn=0x200
+mark_pass=0x400
 mark_trust_wan=1
 mark_trust_vpn=2
 
@@ -149,26 +150,26 @@ $(if [ -n "${NFT_MAP_DNAT}" ]; then
     "$awg_table" "$SERVER_PUB_NIC" "$awg_counter"
 fi)
 
-# --- Цепочка 3: Входящие на интерфейс (input)
+# --- Цепочка 3: Входящие на интерфейс (input) — ставим бит пропуска ${mark_pass} для host_guard
 add chain inet $awg_table input { type filter hook input priority filter - $awg_priority; policy accept; }
-add rule inet $awg_table input iifname "$SERVER_PUB_NIC" ${WG_PROTO:-udp} dport $SERVER_PORT ${awg_counter} accept
-add rule inet $awg_table input iifname "$SERVER_WG_NIC" udp dport 53 ct state new ${awg_counter} accept
-add rule inet $awg_table input iifname "$SERVER_WG_NIC" tcp dport 53 ct state new ${awg_counter} accept
-add rule inet $awg_table input iifname "$SERVER_WG_NIC" ct state new ct mark & ${mark_trust_vpn} == ${mark_trust_vpn} ${awg_counter} accept
-add rule inet $awg_table input iifname "$SERVER_WG_NIC" meta l4proto . th dport @awg_services_vpn ct state new ${awg_counter} accept
+add rule inet $awg_table input iifname "$SERVER_PUB_NIC" ${WG_PROTO:-udp} dport $SERVER_PORT ${awg_counter} meta mark set mark | ${mark_pass} accept
+add rule inet $awg_table input iifname "$SERVER_WG_NIC" udp dport 53 ct state new ${awg_counter} meta mark set mark | ${mark_pass} accept
+add rule inet $awg_table input iifname "$SERVER_WG_NIC" tcp dport 53 ct state new ${awg_counter} meta mark set mark | ${mark_pass} accept
+add rule inet $awg_table input iifname "$SERVER_WG_NIC" ct state new ct mark & ${mark_trust_vpn} == ${mark_trust_vpn} ${awg_counter} meta mark set mark | ${mark_pass} accept
+add rule inet $awg_table input iifname "$SERVER_WG_NIC" meta l4proto . th dport @awg_services_vpn ct state new ${awg_counter} meta mark set mark | ${mark_pass} accept
 
-# --- Цепочка 4: Маршрутизация туннеля (forward)
+# --- Цепочка 4: Маршрутизация туннеля (forward) — ставим бит пропуска ${mark_pass} для host_guard
 add chain inet $awg_table forward { type filter hook forward priority filter - $awg_priority; policy accept; }
 add rule inet $awg_table forward iifname "$SERVER_WG_NIC" ${awg_counter} tcp flags syn tcp option maxseg size set rt mtu
 add rule inet $awg_table forward oifname "$SERVER_WG_NIC" ${awg_counter} tcp flags syn tcp option maxseg size set rt mtu
-add rule inet $awg_table forward iifname "$SERVER_WG_NIC" ct state established,related ${awg_counter} accept
-add rule inet $awg_table forward oifname "$SERVER_WG_NIC" ct state established,related ${awg_counter} accept
-add rule inet $awg_table forward iifname "$SERVER_WG_NIC" ct state new ct mark & ${mark_trust_vpn} == ${mark_trust_vpn} ${awg_counter} accept
+add rule inet $awg_table forward iifname "$SERVER_WG_NIC" ct state established,related ${awg_counter} meta mark set mark | ${mark_pass} accept
+add rule inet $awg_table forward oifname "$SERVER_WG_NIC" ct state established,related ${awg_counter} meta mark set mark | ${mark_pass} accept
+add rule inet $awg_table forward iifname "$SERVER_WG_NIC" ct state new ct mark & ${mark_trust_vpn} == ${mark_trust_vpn} ${awg_counter} meta mark set mark | ${mark_pass} accept
 add rule inet $awg_table forward iifname "$SERVER_PUB_NIC" oifname "$SERVER_WG_NIC" ip daddr . ip protocol . th dport vmap @map_forward_acl_before_dnat ${awg_counter}
-add rule inet $awg_table forward iifname "$SERVER_PUB_NIC" oifname "$SERVER_WG_NIC" ct status dnat ${awg_counter} accept
+add rule inet $awg_table forward iifname "$SERVER_PUB_NIC" oifname "$SERVER_WG_NIC" ct status dnat ${awg_counter} meta mark set mark | ${mark_pass} accept
 add rule inet $awg_table forward iifname "$SERVER_PUB_NIC" oifname "$SERVER_WG_NIC" ip daddr . ip protocol . th dport vmap @map_forward_acl_after_dnat ${awg_counter}
-add rule inet $awg_table forward iifname "$SERVER_WG_NIC" oifname "$SERVER_PUB_NIC" ct mark & ${mark_inet} == ${mark_inet} ${awg_counter} accept
-add rule inet $awg_table forward iifname "$SERVER_WG_NIC" oifname "$SERVER_WG_NIC"  ct mark & ${mark_vpn} == ${mark_vpn}   ${awg_counter} accept
+add rule inet $awg_table forward iifname "$SERVER_WG_NIC" oifname "$SERVER_PUB_NIC" ct mark & ${mark_inet} == ${mark_inet} ${awg_counter} meta mark set mark | ${mark_pass} accept
+add rule inet $awg_table forward iifname "$SERVER_WG_NIC" oifname "$SERVER_WG_NIC"  ct mark & ${mark_vpn} == ${mark_vpn}   ${awg_counter} meta mark set mark | ${mark_pass} accept
 
 # --- Цепочка 5: Исходящий NAT (postrouting_nat)
 add chain inet $awg_table postrouting_nat { type nat hook postrouting priority srcnat; policy accept; }
@@ -208,6 +209,10 @@ add rule inet $host_guard_table scan_port ${awg_counter} return
 add chain inet $host_guard_table input   { type filter hook input   priority filter; policy drop; }
 add chain inet $host_guard_table forward { type filter hook forward priority filter; policy drop; }
 add chain inet $host_guard_table output  { type filter hook output  priority filter; policy accept; }
+
+# Пропускаем пакеты, уже разрешенные таблицами VPN-интерфейсов (метка ${mark_pass})
+add rule inet $host_guard_table input   meta mark & ${mark_pass} == ${mark_pass} accept
+add rule inet $host_guard_table forward meta mark & ${mark_pass} == ${mark_pass} accept
 
 add rule inet $host_guard_table input iif "lo" ${awg_counter} accept
 add rule inet $host_guard_table input ct state established,related ${awg_counter} accept
