@@ -222,7 +222,10 @@ add rule inet $host_guard_table input ip protocol icmp icmp type { destination-u
 add rule inet $host_guard_table input meta l4proto ipv6-icmp icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert, echo-request } limit rate 5/second accept
 add rule inet $host_guard_table input ct state invalid ${awg_counter} drop
 add rule inet $host_guard_table input iifname "$SERVER_PUB_NIC" ip saddr @awg_trust_wan tcp dport ${SSH_PORT} ct state new ${awg_counter} accept
-add rule inet $host_guard_table input iifname "$SERVER_PUB_NIC" ip saddr != @awg_trust_wan ${awg_counter} jump scan_port
+$(if [ -n "$FLAG_USE_PORTSCAN" ] && [ "$FLAG_USE_PORTSCAN" != "0" ]; then
+  printf "add rule inet %s input iifname \"%s\" ip saddr != @awg_trust_wan %s jump scan_port\n" \
+    "$host_guard_table" "$SERVER_PUB_NIC" "${awg_counter}"
+fi)
 add rule inet $host_guard_table input iifname "$SERVER_PUB_NIC" ct state new tcp dport ${SSH_PORT} ${awg_counter} accept
 add rule inet $host_guard_table input iifname "$SERVER_PUB_NIC" meta l4proto . th dport @awg_services_ext ct state new ${awg_counter} accept
 

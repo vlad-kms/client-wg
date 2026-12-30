@@ -38,9 +38,10 @@ PURPLE="${LPURPLE}"
 RED="${DRED}"
 
 OS_RELEASE="/etc/os-release"
-ARR_CMD='install uninstall client prepare test'
+ARR_CMD='install uninstall client prepare test test-after-init'
 ARR_NAME_SERVICE='wg awg'
 
+ARGS_VARS_REQUIRED='_nic_name_arg'
 ACTION_CLIENT='a add new d del delete list l count c'
 ACTION_CLIENT_ADD='a add new'
 ACTION_CLIENT_DEL='d del delete'
@@ -50,10 +51,9 @@ ACTION_CLIENT_LIST='l list'
 # BEGIN_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
 # END_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+END${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
 
-VARS_FOR_INSTALL="./vars4install.conf"
-VARS_PARAMS="./params.conf"
+VARS_FOR_INSTALL="vars4install.conf"
+VARS_PARAMS="params.conf"
 
-DEF_SERVER_WG_NIC=wg0
 DEF_SERVER_WG_IPV4=10.66.66.1
 DEF_SERVER_WG_IPV4_MASK=24
 DEF_SERVER_WG_IPV6=
@@ -108,10 +108,11 @@ HIDDEN_STR='<<...HIDDEN...>>'
 is_debug=0
 
 file_sysctl='/etc/sysctl.d/wg.conf'
-def_file_hand_params="./hand_params.conf"
-def_path_out="./clients"
-file_args='./last-args.conf'
-is_file_args=''
+def_file_hand_params="hand_params.conf"
+def_common_hand_params="common_hand_params.conf"
+def_path_out="clients"
+def_rules_iptables="./iptables/default-iptables.rules"
+def_rules_nftables="./nftables/default-nftables.rules"
 
 oi6='[0-9a-fA-F]{1,4}'
 ai4='((1?[0-9][0-9]?|2[0-4][0-9]|25[0-5])\.){3}(1?[0-9][0-9]?|2[0-4][0-9]|25[0-5])'
@@ -193,15 +194,16 @@ info(){
 show_help() {
     # -a -c -d -e -f -h -i -k -l -n -o -p -r -s -u -w -x -6
     # -b -g -j -m -q -t -v -y -z 
-    msg "Использование:"
-    msg "wg-mgr.sh [command] [options]"
-    msg "command (одна из [ ${ARR_CMD} ], по-умолчанию install):"
-    msg "    install    - установка пакета wireguard и других, требующихся для работы (iptables, qrencode и др.)"
+    msg "Использование:" \
+        "wg-mgr.sh [command] [options]" \
+        "command (одна из [ ${ARR_CMD} ], по-умолчанию install):" \
+        "    install    - установка пакета wireguard и других, требующихся для работы (iptables, qrencode и др.)"
     msg "        options:"
     msg "            -c, --config <filename>        - файл с данными для инсталяции"
-    msg "            -r, --rules-iptables <filename>- файл с правилами iptables (ip6tables)"
-    msg "            -p, --params <filename>        - создается файл с уточненными данными после инсталяции"
-    msg "            -d, --hand-params <filename>   - файл созданный вручную для определения дополнительных переменных"
+    msg "            -r, --rules-iptables --rules-firewall <filename>- файл с правилами для файервола iptables или nftables"
+    msg "            -p, --params <filename>        - файл с уточненными данными после инсталяции"
+    msg "            -d, --hand-params <filename>   - файл доп. переменных для конкретного интерфейса"
+    msg "            -C, --common-hand-params <file>- файл общих доп. переменных уровня хоста"
     msg "            -i, --wg-nic <nic_name>        - имя интерфейса для установки сервера WIREGUARD"
     msg "                --ip4 <address/mask>       - IPv4 (ip/mask) сервера для установки сервера WIREGUARD"
     msg "                --ip6 <address/mask>       - IPv6 (ip/mask) сервера для установки сервера WIREGUARD"
@@ -211,8 +213,8 @@ show_help() {
     msg " "
     msg "    prepare    - подготовить файл с данными для инсталяции"
     msg "        options:"
-    msg "            -c, --config <filename> - файл для подготовки данных для инсталяции"
-    msg "            -i, --wg-nic <nic_name>        - имя интерфейса для подготовки файла настроек для дальнейшей работы скрипта"
+    msg "            -c, --config <filename>        - файл для подготовки данных для инсталяции"
+    msg "            -i, --wg-nic <nic_name>        - имя интерфейса для подготовки файла настроек для дальнейшей работы скрипта. Обязательный"
     msg "                --ip4 <address/mask>       - IPv4 (ip/mask) сервера для подготовки файла настроек для дальнейшей работы скрипта"
     msg "                --ip6 <address/mask>       - IPv6 (ip/mask) сервера для подготовки файла настроек для дальнейшей работы скрипта"
     msg " "
@@ -224,8 +226,9 @@ show_help() {
     msg "                          d | del | delete:  удалить клиента из файла настроек сервера"
     msg "                          l | list        :  получить список клиентов из файла настроек сервера"
     msg "                          c | count       :  получить количество активных клиентов на текущий момент"
-    msg "            -p, --params <filename>        - созданный при install файл с уточненными данными используется для создания файлов клиента"
-    msg "            -d, --hand-params <filename>   - файл созданный вручную для определения дополнительных переменных для настройки клиентов"
+    msg "            -p, --params <filename>        - файл с уточненными данными после инсталяции"
+    msg "            -d, --hand-params <filename>   - файл доп. переменных для конкретного интерфейса"
+    msg "            -C, --common-hand-params <file>- файл общих доп. переменных уровня хоста"
     msg "            -i, --wg-nic <nic_name>        - имя интерфейса сервера для подключения клиента"
     msg "                --ip4 <address/mask>       - IPv4 (ip/mask) клиента"
     msg "                --ip6 <address/mask>       - IPv6 (ip/mask) клиента"
@@ -262,7 +265,6 @@ show_help() {
     msg "                                 и т.д."
     msg "    -6, --use-ipv6             - использовать IPv6 или нет для настройки локальных адресов WIREGUARD VPN. НЕ РЕАЛИЗОВАНО (пока)"
     msg "        --dry-run              - команду не выполнять, только показать"
-    msg "    -u, --update-args          - флаг, что надо обновить файл с аргументами соответственно текущим аргументам командной строки"
     msg "    -U, --update-pkg           - обновить списки и версии системных пакетов (update/upgrade) перед выполнением"
     msg "    -w, --wg-path <path>       - путь к установленному Wireguard"
     msg "    -x, --allow-lxc            - флаг, что не блокировать установку WIREGUARD в контейнеры и VM LXD"
@@ -367,7 +369,7 @@ _backup_configs() {
 
     local _item _real_item
     # shellcheck disable=SC2154
-    for _item in "${file_config}" "${file_params}" "${file_hand_params}" "${path_out}"; do
+    for _item in "${file_config}" "${file_params}" "${file_hand_params}" "${path_out}" "${file_common_hand_params}"; do
         [ -z "${_item}" ] && continue
         [ -e "${_item}" ] || continue
         _real_item="$(realpath -m "${_item}")"
@@ -386,11 +388,11 @@ _backup_configs() {
         return 0
     fi
 
-    if [ -n "${dry_run}" ] && [ "${dry_run}" != "0" ]; then
-        prefix_msg_line='DRY_RUN ::' msg_color="${PURPLE}" msg "Создать резервную копию в '${_bkp_file}'"
-        debug "_backup_configs END ==========================================="
-        return 0
-    fi
+    # if [ -n "${dry_run}" ] && [ "${dry_run}" != "0" ]; then
+    #     prefix_msg_line='DRY_RUN ::' msg_color="${PURPLE}" msg "Создать резервную копию в '${_bkp_file}'"
+    #     debug "_backup_configs END ==========================================="
+    #     return 0
+    # fi
 
     local _old_umask
     _old_umask="$(umask)"
@@ -1015,33 +1017,6 @@ check_os() {
     return ${res_exit}
 }
 
-# вытащить из строки вида "имя1=знач1; имя2=знач2 имя3=знач3..." значение по имени
-# $1    - строка с переменными
-# $2    - имя переменной
-# $3    - значение по-умолчанию
-get_item_str_old() {
-    if [ -n "${1}" ]; then
-        local val="$(echo "${1}" | sed -En "s/^(.*[; \t])??(${2})\s*=\s*([^'\";][^; ]*|[\"][^\"]*\"|['][^']*')[; \t]?.*$/\3/p")"
-        if [ -z "${val}" ]; then
-            if [ -n "$3" ]; then
-                local val="$3"
-                local res=0
-            else
-                local val=""
-                local res=1
-            fi
-        else
-            local res=0
-        fi
-        printf "%s" "${val}"
-    else
-        printf ''
-        local res=1
-    fi
-    # shellcheck disable=SC2086
-    return $res
-}
-
 # Вытащить из строки вида "имя1='знач1'; имя2=знач2 ..." значение по имени
 # $1 - строка с переменными
 # $2 - имя переменной
@@ -1347,7 +1322,7 @@ _join_path() {
         local first="$(_rtrim "$1" '/')"
         local res="${first}/${2}"
     else
-        warn "Нельзя соединить каталоги $1 и $2, так как 2-й каталог является абсолютным"
+        debug "Нельзя соединить каталоги $1 и $2, так как 2-й каталог является абсолютным"
         local res="${2}"
     fi
     printf "%s" "${res}"
@@ -1842,7 +1817,7 @@ wg_prepare_file_config() {
     fi
     s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_PUB_IP='$(_escape_sq "${INST_SERVER_PUB_IP}")'")"
     # WIREGUARD interface NIC. INST_SERVER_WG_NIC загружена из файла --config, и затем переопределана аргументом --wg-nic (если он передан скрипту)
-    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_NIC='$(_escape_sq "${INST_SERVER_WG_NIC:=${DEF_SERVER_WG_NIC}}")'")"
+    s_config="$(printf "%s\n%s" "${s_config}" "INST_SERVER_WG_NIC='$(_escape_sq "${INST_SERVER_WG_NIC}")'")"
     # WIREGUARD SERVER IPv4/MASK.
     # INST_SERVER_WG_IPV4 загружена из файла --config, и затем переопределана аргументом --ip4 (если он передан скрипту)
     # INST_SERVER_WG_IPV4_MASK загружена из файла --config, и затем переопределана аргументом --ip4 (если он передан скрипту)
@@ -1932,66 +1907,119 @@ wg_prepare_file_config() {
     debug "wg_prepare_file_config END  =========================="
 }
 
-inst_iptables(){
-    debug "inst_iptables BEGIN"
-    local frf="${1}"
-    local result=1
-    debug "frf: ${frf}"
-    debug "FILE_CONF_WG: ${FILE_CONF_WG}"
-    if [ -z "${frf}" ]; then
-        err "Не определен файл с правилами для firewall"
+# Подготовить из шаблона скрипт подготовки правил файервола
+# Сборка скрипта apply_rules-${SERVER_WG_NIC}.sh из шаблона
+# $1 - файл шаблон
+_build_firewall_script() {
+    local frf="$1"
+    if [ -z "${frf}" ] || [ ! -f "${frf}" ]; then
+        err "Не найден файл шаблона правил firewall: '${frf}'"
         err "Настройте firewall вручную"
-    else
-        if [ -f "${frf}" ]; then
-            # есть файл с правилами для iptables
-            # копируем файл-шаблон в каталог WIREGUARD
-            local script_rules="$(realpath -m "$(_join_path "${path_wg}" "apply_rules.sh")")"
-            # shellcheck disable=SC2154
-            local _fp="$(realpath -m "${file_params}")"
-            # shellcheck disable=SC2154
-            local _fhp="$(realpath -m "${file_hand_params}")"
-            debug "script_rules: ${script_rules}"
-            cp "${frf}" "${script_rules}"
-            # настроить переменные
-            # удалить строки до первого ШЕБАНГА и удалить все остальные ШЕБАНГИ в файле
-            sed -i -En '/^#!/{:a; p; n; ba}' "${script_rules}" && sed -i '2,${/#!/d}' "${script_rules}"
-            # добавить строку подключения файла с параметрами установки и доп.параметрами
-            sed -i -E "1a# dir_conf путь куда собираются файлы конфигурации и скрипт для firewall" "${script_rules}"
-            sed -i -E "2adir_conf=\"$(realpath -m "${path_wg}")\"" "${script_rules}"
-            sed -i -E "3a# files_conf используется только для вывода в тексте ошибки" "${script_rules}"
-            sed -i -E "4afiles_conf=\"${_fp} ${_fhp}\"" "${script_rules}"
-            sed -i -E "5a_fp=\"${_fp}\"" "${script_rules}"
-            sed -i -E "6a_fhp=\"${_fhp}\"" "${script_rules}"
-            sed -i -E "7aif [ -f \"\${_fp}\" \]\;  then \. \"\${_fp}\"\;  fi" "${script_rules}"
-            sed -i -E "8aif [ -f \"\${_fhp}\" \]\; then \. \"\${_fhp}\"\; fi" "${script_rules}"
-
-            printf "PostUp=${script_rules} add\n" >> "${FILE_CONF_WG}"
-            printf "PostDown=${script_rules} delete\n" >> "${FILE_CONF_WG}"
-            # chmod +x "${script_rules}"
-            pipe_verbose=1 exec_pipe 'chmod +x "$1"' "${script_rules}"
-            local result=0
-        else
-            # нет файла с правилами для iptables
-            err "Не определен файл с правилами для firewall"
-            err "Настройте firewall вручную"
-        fi
+        return 1
     fi
-    debug "inst_iptables END"
-    # shellcheck disable=SC2086
-    return $result
+
+    local script_rules
+    script_rules="$(realpath -m "$(_join_path "${path_wg}" "apply_rules-${SERVER_WG_NIC}.sh")")"
+    local _fp _fhp _cfhp
+    _fp="$(realpath -m "${file_params}")"
+    _fhp="$(realpath -m "${file_hand_params}")"
+    _cfhp="$(realpath -m "${file_common_hand_params}")"
+
+    debug "script_rules: ${script_rules}"
+    cp "${frf}" "${script_rules}"
+
+    # Оставляем первый шебанг и удаляем остальные
+    sed -i -En '/^#!/{:a; p; n; ba}' "${script_rules}" && sed -i '2,${/#!/d}' "${script_rules}"
+
+    # Вставляем загрузку конфигов (общий хоста -> params интерфейса -> hand_params интерфейса)
+    sed -i -E "1a# dir_conf путь куда собираются файлы конфигурации и скрипт для firewall" "${script_rules}"
+    sed -i -E "2adir_conf=\"$(realpath -m "${path_wg}")\"" "${script_rules}"
+    sed -i -E "3afiles_conf=\"${_cfhp} ${_fp} ${_fhp}\"" "${script_rules}"
+    sed -i -E "4a_cfhp=\"${_cfhp}\"" "${script_rules}"
+    sed -i -E "5a_fp=\"${_fp}\"" "${script_rules}"
+    sed -i -E "6a_fhp=\"${_fhp}\"" "${script_rules}"
+    sed -i -E "7aif [ -f \"\${_cfhp}\" ]; then . \"\${_cfhp}\"; fi" "${script_rules}"
+    sed -i -E "8aif [ -f \"\${_fp}\" ];   then . \"\${_fp}\";   fi" "${script_rules}"
+    sed -i -E "9aif [ -f \"\${_fhp}\" ];  then . \"\${_fhp}\";  fi" "${script_rules}"
+
+    printf "PostUp = %s add\n" "${script_rules}" >> "${FILE_CONF_WG}"
+    printf "PostDown = %s delete\n" "${script_rules}" >> "${FILE_CONF_WG}"
+    pipe_verbose=1 exec_pipe 'chmod 0700 "$1"' "${script_rules}"
+    return 0
 }
 
-inst_nftables(){
-    debug "inst_nftables BEGIN"
-    err "Пока не реализована работа с nftables"
-    err "Настройте firewall вручную"
-    debug "inst_nftables END"
-}
+
+# # Подготовить из шаблона скрипт подготовки правил файервола
+# # $1 - файл шаблон
+# inst_iptables(){
+#     debug "inst_iptables BEGIN"
+#     local frf="${1}"
+#     local result=1
+#     debug "frf: ${frf}"
+#     debug "FILE_CONF_WG: ${FILE_CONF_WG}"
+#     if [ -z "${frf}" ]; then
+#         err "Не определен файл с правилами для firewall"
+#         err "Настройте firewall вручную"
+#     else
+#         if [ -f "${frf}" ]; then
+#             # есть файл с правилами для iptables
+#             # копируем файл-шаблон в каталог WIREGUARD
+#             local script_rules="$(realpath -m "$(_join_path "${path_wg}" "apply_rules.sh")")"
+#             # shellcheck disable=SC2154
+#             local _fp="$(realpath -m "${file_params}")"
+#             # shellcheck disable=SC2154
+#             local _fhp="$(realpath -m "${file_hand_params}")"
+#             debug "script_rules: ${script_rules}"
+#             cp "${frf}" "${script_rules}"
+#             # настроить переменные
+#             # удалить строки до первого ШЕБАНГА и удалить все остальные ШЕБАНГИ в файле
+#             sed -i -En '/^#!/{:a; p; n; ba}' "${script_rules}" && sed -i '2,${/#!/d}' "${script_rules}"
+#             # добавить строку подключения файла с параметрами установки и доп.параметрами
+#             sed -i -E "1a# dir_conf путь куда собираются файлы конфигурации и скрипт для firewall" "${script_rules}"
+#             sed -i -E "2adir_conf=\"$(realpath -m "${path_wg}")\"" "${script_rules}"
+#             sed -i -E "3a# files_conf используется только для вывода в тексте ошибки" "${script_rules}"
+#             sed -i -E "4afiles_conf=\"${_fp} ${_fhp}\"" "${script_rules}"
+#             sed -i -E "5a_fp=\"${_fp}\"" "${script_rules}"
+#             sed -i -E "6a_fhp=\"${_fhp}\"" "${script_rules}"
+#             sed -i -E "7aif [ -f \"\${_fp}\" \]\;  then \. \"\${_fp}\"\;  fi" "${script_rules}"
+#             sed -i -E "8aif [ -f \"\${_fhp}\" \]\; then \. \"\${_fhp}\"\; fi" "${script_rules}"
+
+#             printf "PostUp=${script_rules} add\n" >> "${FILE_CONF_WG}"
+#             printf "PostDown=${script_rules} delete\n" >> "${FILE_CONF_WG}"
+#             # chmod +x "${script_rules}"
+#             pipe_verbose=1 exec_pipe 'chmod +x "$1"' "${script_rules}"
+#             local result=0
+#         else
+#             # нет файла с правилами для iptables
+#             err "Не определен файл с правилами для firewall"
+#             err "Настройте firewall вручную"
+#         fi
+#     fi
+#     debug "inst_iptables END"
+#     # shellcheck disable=SC2086
+#     return $result
+# }
+
+# inst_nftables(){
+#     debug "inst_nftables BEGIN"
+#     err "Пока не реализована работа с nftables"
+#     err "Настройте firewall вручную"
+#     debug "inst_nftables END"
+# }
 
 wg_install() {
     debug "wg_install BEGIN ============================================"
     debug "file_config: ${file_config}"
     debug "pwd: $(pwd)"
+
+    # Проверяем -t "VARNAME=VALUE"
+    INST_SERVER_PUB_NIC="$(get_item_str "$(get_value_hand_param 'SERVER_PUB_NIC' "${INST_SERVER_PUB_NIC}")" 'SERVER_PUB_NIC')"
+    INST_SERVER_PUB_IP="$(get_item_str "$(get_value_hand_param 'SERVER_PUB_IP' "${INST_SERVER_PUB_IP}")" 'SERVER_PUB_IP')"
+    INST_SERVER_PORT="$(get_item_str "$(get_value_hand_param 'SERVER_PORT' "${INST_SERVER_PORT}")" 'SERVER_PORT')"
+    INST_CLIENT_DNS="$(get_item_str "$(get_value_hand_param 'CLIENT_DNS' "${INST_CLIENT_DNS}")" 'CLIENT_DNS')"
+    INST_ALLOWED_IPS="$(get_item_str "$(get_value_hand_param 'ALLOWED_IPS' "${INST_ALLOWED_IPS}")" 'ALLOWED_IPS')"
+    INST_SERVER_PRIV_KEY="$(get_item_str "$(get_value_hand_param 'SERVER_PRIV_KEY' "${INST_SERVER_PRIV_KEY}")" 'SERVER_PRIV_KEY')"
+
     # публичный интерфейс сервера
     if [ -z "${INST_SERVER_PUB_NIC}" ]; then
         # grep default | sed -E 's/.*\sdev\s*([^\s]*).*/\1/'
@@ -2030,10 +2058,7 @@ wg_install() {
     fi
     # имя интерфейса сервера WIREGUARD. REQUIRED
     if [ -z "${INST_SERVER_WG_NIC}" ]; then
-        INST_SERVER_WG_NIC=$(_question "ОБЯЗАТЕЛЬНО! Имя интерфейса сервера wireguard" "${DEF_SERVER_WG_NIC}" "1")
-    fi
-    if [ -z "${INST_SERVER_WG_NIC}" ]; then
-        INST_SERVER_WG_NIC="${DEF_SERVER_WG_NIC}"
+        INST_SERVER_WG_NIC=$(_question "ОБЯЗАТЕЛЬНО! Имя интерфейса сервера wireguard (amneziawg)" "wg0(awg0)" "1")
     fi
     # IPv4 и маска интерфейса сервера WIREGUARD
     local _IP_="${INST_SERVER_WG_IPV4}"
@@ -2098,36 +2123,10 @@ wg_install() {
     debug "INST_SERVER_WG_IPV6: ${INST_SERVER_WG_IPV6}"
     debug "INST_SERVER_WG_IPV6_MASK: ${INST_SERVER_WG_IPV6_MASK}"
     debug "INST_SERVER_PORT: ${INST_SERVER_PORT}"
-    if [ -z "${INST_SERVER_PRIV_KEY}" ]; then
-        debug "INST_SERVER_PRIV_KEY:"
-    else
-        debug "INST_SERVER_PRIV_KEY: INST_SERVER_PRIV_KEY"
-    fi
-    if [ -z "${INST_SERVER_PUB_KEY}" ]; then
-        debug "INST_SERVER_PUB_KEY:"
-    else
-        debug "INST_SERVER_PUB_KEY: INST_SERVER_PUB_KEY"
-    fi
+    secret_after_equal=1 debug "INST_SERVER_PRIV_KEY=$INST_SERVER_PRIV_KEY"
+    secret_after_equal=1 debug "INST_SERVER_PUB_KEY=$INST_SERVER_PUB_KEY"
     debug "INST_CLIENT_DNS: ${INST_CLIENT_DNS}"
     debug "INST_ALLOWED_IPS: ${INST_ALLOWED_IPS}"
-
-    # TODO удлить после тестов
-    # # установка WIREGUARD
-    # # shellcheck disable=SC2235
-    # if [ "${OS}" = 'ubuntu' ] || ([ "${OS}" = 'debian' ] && [ "${VERSION_ID}" -gt "10" ]); then
-    #     if [ "${name_service}" = "awg" ]; then
-    #         local _arch
-    #         _arch="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
-    #         install_packages "linux-headers-$(uname -r)" "linux-headers-${_arch}" dkms amneziawg amneziawg-tools iptables nftables systemd-resolved qrencode ipcalc
-    #         _rebuild_awg_dkms
-    #     else
-    #         install_packages wireguard iptables nftables systemd-resolved qrencode ipcalc
-    #     fi
-    # elif [ "${OS}" = 'alpine' ]; then
-    #     install_packages wireguard-tools iptables libqrencode-tools ipcalc
-    #     # TODO Разобраться с DNS в Alpine linux. Пока в Alpine чистый список DNS для интерфейса сервера
-    #     # INST_CLIENT_DNS=
-    # fi
 
     # установка WIREGUARD / AMNEZIAWG
     # shellcheck disable=SC2235
@@ -2249,10 +2248,6 @@ wg_install() {
             fi
         done
     }
-    # Настройка sysctl Включить форвардинг на сервере
-    pipe_dry_run_ignore=0 pipe_verbose=1 exec_pipe 'printf "" > "$1"' "${file_sysctl}"
-    pipe_dry_run_ignore=0 pipe_verbose=1 exec_pipe '[ -n "$1" ] && printf "%s\n" "$1" >> "$2"' "net.ipv4.ip_forward = 1" "${file_sysctl}"
-    pipe_dry_run_ignore=0 pipe_verbose=1 exec_pipe '[ -n "$1" ] && printf "%s\n" "$1" >> "$2"' "net.ipv6.conf.all.forwarding = 1" "${file_sysctl}"
     
     # Файл конфигурации WIREGUARD
     FILE_CONF_WG="$(get_name_conf_file_wg "${SERVER_WG_NIC}")"
@@ -2285,8 +2280,132 @@ wg_install() {
     pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${FILE_CONF_WG}"
     pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_params}"
 
-    #Запуск сервиса Wireguard(AmneziasWG)
+    # 1. Общий файл дополнительных параметров уровня хоста (создается только если его ещё нет)
+    if [ ! -f "${file_common_hand_params}" ]; then
+        {
+            printf "##### ОБЩИЕ ПАРАМЕТРЫ ХОСТА (для wg_host_guard) #####\n"
+            printf "  ### Порт SSH\n"
+            printf "  # SSH_PORT=22\n"
+            printf "%s\n" "$(get_value_hand_param "SSH_PORT" "22")"
+            printf "  ### MAC адрес шлюза провайдера VPS\n"
+            printf "  # PROVIDER_GW_MAC='08:05:e2:fa:07:f0'\n"
+            printf "%s\n" "$(get_value_hand_param "PROVIDER_GW_MAC" "")"
+            printf "  ### IP адрес шлюза провайдера VPS\n"
+            printf "  # PROVIDER_GW_IP='87.87.87.87'\n"
+            printf "%s\n" "$(get_value_hand_param "PROVIDER_GW_IP" "")"
+            printf "  ### Список доверенных адресов из ИНЕТ'а\n"
+            printf "  # NFT_LIST_TRUST_WAN='cl.vpn.mrovo.ru, cl-ang.vpn.mrovo.ru'\n"
+            printf "%s\n" "$(get_value_hand_param "NFT_LIST_TRUST_WAN" "")"
+            printf "  ### Список разрешенных сервисов на сервере на внешнем интерфейсе\n"
+            printf "  # NFT_ALLOWED_SERVICES='tcp . 22, tcp . 3306, udp . 53'\n"
+            printf "%s\n" "$(get_value_hand_param "NFT_ALLOWED_SERVICES" "")"
+            printf "  # NFT_MAP_ALLOWED_SERVICE_SRC=\"192.168.15.79 . tcp . 443 : accept, 192.168.15.79 . tcp . 80 : accept\"\n"
+            printf "%s\n" "$(get_value_hand_param "NFT_MAP_ALLOWED_SERVICE_SRC" "")"
+            printf "  ### Использовать ARP table или нет (1 OR 0)\n"
+            printf "%s\n" "$(get_value_hand_param "NFT_USE_ARP_TABLE" "0")"
+            printf "##### ФЛАГИ ХОСТА #####\n"
+            printf "  # флаг удаления IP из бана, если он связался с сервисом WG (AWG) (0 - нет, <>0 - да)\n"
+            printf "%s\n" "$(get_value_hand_param "FLAG_REMOVE_BAN_AFTER_RESPONSE" 0)"
+            printf "  # флаг использовать ли chain port_scan, 0 - нет, <>0 - да). По-умолчанию = 1\n"
+            printf "%s\n" "$(get_value_hand_param "FLAG_USE_PORTSCAN" 1)"
+        } > "${file_common_hand_params}"
+        pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_common_hand_params}"
+    else
+        info "Используется существующий файл общих параметров хоста: ${file_common_hand_params}"
+    fi
+
+    # 2. Файл hand_params конкретного интерфейса (${SERVER_WG_NIC})
+    {
+        printf "##### ПАРАМЕТРЫ ИНТЕРФЕЙСА %s #####\n" "${SERVER_WG_NIC}"
+        printf "  ### SERVER_PORT переопределить переменную из params.conf\n"
+        printf "#SERVER_PORT=51821\n"
+        printf "  ### Протокол клиента WIREGUARD\n"
+        printf "  # WG_PROTO=udp\n"
+        printf "%s\n" "$(get_value_hand_param "WG_PROTO" "udp")"
+    } > "${file_hand_params}"
+    local _net=""
+    if command -v ipcalc > /dev/null; then
+        if [ -n "${SERVER_WG_IPV4}" ] && [ -n "${SERVER_WG_IPV4_MASK}" ]; then 
+            _net="WG_NET='$(ipcalc "${SERVER_WG_IPV4}/${SERVER_WG_IPV4_MASK}" | grep -e "^Network:" | sed -En "s/^Network:\s*([^ \t]*).*$/\1/p")'"
+        fi
+    else
+        _net="$(get_value_hand_param "WG_NET" "")"
+    fi
+    {
+        printf "  # CIDR ipv4 сети Wireguard\n"
+        printf "  # WG_NET=172.26.26.0/24\n"
+        printf "%s\n" "${_net}"
+    } >> "${file_hand_params}"
+    _net=""
+    if command -v ipcalc > /dev/null; then
+        local name_net=""
+        if [ "${OS}" = 'alpine' ]; then
+            name_net='Network:'
+        elif [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ]; then
+            name_net='Prefix:'
+        fi
+        if [ -n "${SERVER_WG_IPV6}" ] && [ -n "${SERVER_WG_IPV6_MASK}" ]; then 
+            _net="WG_NET6='$(ipcalc "${SERVER_WG_IPV6}/${SERVER_WG_IPV6_MASK}" | grep -e "^${name_net}" | sed -En "s/^${name_net}\s*([^ \t]*).*$/\1/p")'"
+        fi
+    fi
+    _net="${_net:-"$(get_value_hand_param "WG_NET6" "")"}"
+    {
+        printf "  # CIDR ipv6 сети Wireguard\n"
+        printf "  # WG_NET6='fd00:1111::0000/64'\n"
+        printf "%s\n" "${_net}"
+        printf "  ### параметр для файла nft.rules, используется для указания counter в правилах nftables\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_COUNTER" "counter")"
+        printf "  ### IP сети, которые будут натиться\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_NAT_NET" "")"
+        printf "  ### Список доверенных адресов из LAN'ов\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_LIST_TRUST_VPN" "")"
+        printf "  ### Список адресов, которым разрешен доступ к LAN'ам\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_LIST_VPN" "")"
+        printf "  ### Список адресов, которым разрешен доступ только к LAN'ам\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_LIST_VPN_ONLY" "")"
+        printf "  ### Список адресов, которым запрещен доступ к INET'у\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_LIST_INET_DROP" "")"
+        printf "  ### DNS сервер локальной сети\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_DNS_LOCALNET" "")"
+        printf "  ### DNS домены поиска для локальной сети\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_SEARCH_DOMAIN_LOCALNET" "")"
+        printf "  ### Какой DNS сервер установлен и используется на VDS (0 - systemd_resolved; 1 - dnsmasq)\n"
+        printf "USED_DNS='0'\n"
+        printf "  ### Список proto.port:ip.port для правила DNAT\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_MAP_DNAT" "")"
+        printf "  ### Список ip . proto . port : action для правила в forward filter (ДО DNAT)\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_MAP_FORWARD_ACL_BEFORE_DNAT" "")"
+        printf "  ### Список ip . proto . port : action для правила в forward filter (ПОСЛЕ DNAT)\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_MAP_FORWARD_ACL_AFTER_DNAT" "")"
+        printf "  ### Список разрешенных сервисов на сервере на внутреннем интерфейсе\n"
+        printf "%s\n" "$(get_value_hand_param "NFT_ALLOWED_SERVICES_VPN" "")"
+        printf "  ### Имя файла shell-скрипта с пользовательскими правилами nft для интерфейса %s\n" "${SERVER_WG_NIC}"
+        printf "%s\n" "$(get_value_hand_param "NFT_FILENAME_CUSTOM_RULES" "custom_rules-${SERVER_WG_NIC}.sh")"
+    } >> "${file_hand_params}"
+    pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_hand_params}"
+
+    # работа с настройками для iptables
+    #if which iptables > /dev/null 2>&1; then
+    if command -v iptables >/dev/null 2>&1 || command -v nft >/dev/null 2>&1; then
+        # shellcheck disable=SC2154
+        _build_firewall_script "${file_rules_firewall}"
+    else
+        err "Нет поддерживаемого файервола (iptables или nftables)."
+        err "Если используется какой-то другой файервол, то настройте его сами."
+        err "Создайте скрипты с добавлением и удалением правил, и подключите их в файл конфигурации Wireguard."
+        err "Например:"
+        err "    [Interface]"
+        err "    .............."
+        err "    PostUp = <СкриптИнициализацииПравилФайервола.sh>"
+        err "    PostDown = <СкриптОчисткиПравилФайервола.sh>"
+        err "    .............."
+    fi
     # имя сервиса
+    # Настройка sysctl Включить форвардинг на сервере
+    pipe_dry_run_ignore=0 pipe_verbose=1 exec_pipe 'printf "" > "$1"' "${file_sysctl}"
+    pipe_dry_run_ignore=0 pipe_verbose=1 exec_pipe '[ -n "$1" ] && printf "%s\n" "$1" >> "$2"' "net.ipv4.ip_forward = 1" "${file_sysctl}"
+    pipe_dry_run_ignore=0 pipe_verbose=1 exec_pipe '[ -n "$1" ] && printf "%s\n" "$1" >> "$2"' "net.ipv6.conf.all.forwarding = 1" "${file_sysctl}"
+    #Запуск сервиса Wireguard(AmneziasWG)
     local _sys_srv
     _sys_srv="$(get_name_sys_service)"
     local _quick_bin="$(_get_name_quick_tool "$name_service")"
@@ -2316,161 +2435,8 @@ wg_install() {
             pipe_verbose=1 exec_pipe 'rc-update add $1' "${_sys_srv}"
         else
             pipe_verbose=1 exec_pipe 'systemctl enable $1' "${_sys_srv}"
-            exec_pipe 'systemctl start "$1"' "${_sys_srv}"
+            # exec_pipe 'systemctl start "$1"' "${_sys_srv}"
         fi
-    fi
-
-    # файл hand_params, дополнительные параметры
-    {
-        # здесь можно переопределить переменные из params.conf
-        printf "%s\n" "  ### SERVER_PORT переопределить переменную из params.conf"
-        printf "%s\n" "#SERVER_PORT=51821"
-        #
-        printf "%s\n" "  ### Порт SSH"
-        printf "%s\n" "  # SSH_PORT=22"
-        printf "%s\n" "$(get_value_hand_param "SSH_PORT" "22")"
-        printf "%s\n" "  ### Протокол клиента WIREGUARD"
-        printf "%s\n" "  # WG_PROTO=udp"
-        printf "%s\n" "$(get_value_hand_param "WG_PROTO" "udp")"
-    } > "${file_hand_params}"
-    local _net=""
-    if command -v ipcalc > /dev/null; then
-        if [ -n "${SERVER_WG_IPV4}" ] && [ -n "${SERVER_WG_IPV4_MASK}" ]; then 
-            _net="WG_NET='$(ipcalc "${SERVER_WG_IPV4}/${SERVER_WG_IPV4_MASK}" | grep -e "^Network:" | sed -En "s/^Network:\s*([^ \t]*).*$/\1/p")'"
-        fi
-    else
-        _net="$(get_value_hand_param "WG_NET" "")"
-    fi
-    {
-        printf "%s\n" "  # CIDR ipv4 сети Wireguard"
-        printf "%s\n" "  # WG_NET=172.26.26.0/24"
-        printf "%s\n" "${_net}"
-    } >> "${file_hand_params}"
-    _net=""
-    if command -v ipcalc > /dev/null; then
-        local name_net=""
-        if [ "${OS}" = 'alpine' ]; then
-            name_net='Network:'
-        elif [ "${OS}" = 'debian' ] || [ "${OS}" = 'ubuntu' ]; then
-            name_net='Prefix:'
-        fi
-        if [ -n "${SERVER_WG_IPV6}" ] && [ -n "${SERVER_WG_IPV6_MASK}" ]; then 
-            _net="WG_NET6='$(ipcalc "${SERVER_WG_IPV6}/${SERVER_WG_IPV6_MASK}" | grep -e "^${name_net}" | sed -En "s/^${name_net}\s*([^ \t]*).*$/\1/p")'"
-        fi
-    fi
-    _net="${_net:-"$(get_value_hand_param "WG_NET6" "")"}"
-    {
-        printf "%s\n" "  # CIDR ipv6 сети Wireguard"
-        printf "%s\n" "  # WG_NET6='fd00:1111::0000/64'"
-        printf "%s\n" "${_net}"
-        printf "%s\n" "  ### MAC адрес шлюза провайдера VPS"
-        printf "%s\n" "  # PROVIDER_GW_MAC='08:05:e2:fa:07:f0'"
-        printf "%s\n" "$(get_value_hand_param "PROVIDER_GW_MAC" "")"
-        printf "%s\n" "  ### IP адрес шлюза провайдера VPS,"
-        printf "%s\n" "  ### можно указать вручную, если он не определяется автоматически в процессе работы cкрипта"
-        printf "%s\n" "  # PROVIDER_GW_IP='87.87.87.87'"
-        printf "%s\n" "$(get_value_hand_param "PROVIDER_GW_IP" "")"
-        printf "%s\n" "  ### параметр для файла nft.rules, используется для указания counter в правилах nftables"
-        printf "%s\n" "  # NFT_COUNTER='counter'"
-        printf "%s\n" "$(get_value_hand_param "NFT_COUNTER" "counter")"
-        printf "%s\n" "  ### IP сети, которые будут натиться"
-        printf "%s\n" "  # NFT_NAT_NET=192.168.125.0/24, 192.168.126.0/24,192.168.225.0/24,192.168.226.0/24"
-        printf "%s\n" "$(get_value_hand_param "NFT_NAT_NET" "")"
-        printf "%s\n" "  ### Список доверенных адресов из ИНЕТ'а"
-        printf "%s\n" "  # NFT_LIST_TRUST_WAN='cl.vpn.mrovo.ru, cl-ang.vpn.mrovo.ru'"
-        printf "%s\n" "$(get_value_hand_param "NFT_LIST_TRUST_WAN" "cl.vpn.mrovo.ru, cl-ang.vpn.mrovo.ru")"
-        printf "%s\n" "  ### Список доверенных адресов из LAN'ов"
-        printf "%s\n" "  # NFT_LIST_TRUST_VPN=192.168.125.0/24, 192.168.126.55"
-        printf "%s\n" "$(get_value_hand_param "NFT_LIST_TRUST_VPN" "")"
-        printf "%s\n" "  ### Список адресов, которым разрешен доступ к LAN'ам"
-        printf "%s\n" "  # NFT_LIST_VPN=192.168.15.10, 192.168.15.11, 192.168.126.0/24"
-        printf "%s\n" "$(get_value_hand_param "NFT_LIST_VPN" "")"
-        printf "%s\n" "  ### Список адресов, которым разрешен доступ только к LAN'ам"
-        printf "%s\n" "  # NFT_LIST_VPN_ONLY=192.168.15.12, 192.168.15.13, 192.168.16.0/24"
-        printf "%s\n" "$(get_value_hand_param "NFT_LIST_VPN_ONLY" "")"
-        printf "%s\n" "  ### Список адресов, которым запрещен доступ к INET'у"
-        printf "%s\n" "  # NFT_LIST_INET_DROP=192.168.15.14, 192.168.15.15, 192.168.17.0/24"
-        printf "%s\n" "$(get_value_hand_param "NFT_LIST_INET_DROP" "")"
-        printf "%s\n" "  ### DNS сервер локальной сети"
-        printf "%s\n" "  # NFT_DNS_LOCALNET=192.168.18.33"
-        printf "%s\n" "$(get_value_hand_param "NFT_DNS_LOCALNET" "")"
-        printf "%s\n" "  ### DNS домены поиска для локальной сети"
-        printf "%s\n" "  # NFT_SEARCH_DOMAIN_LOCALNET='domain1.qq domain2.df'"
-        printf "%s\n" "$(get_value_hand_param "NFT_SEARCH_DOMAIN_LOCALNET" "")"
-        printf "%s\n" "  ### Какой DNS сервер установлен и используется на VDS. Но мы их не настраиваем ПОКА"
-        printf "%s\n" "  ### 0 - systemd_resolved; 1 - dnsmasq"
-        printf "%s\n" "  ### TODO ПОКА не используется."
-        printf "%s\n" "  # USED_DNS=0"
-        printf "%s\n" "USED_DNS='0'"
-        printf "%s\n" "  ### Список proto.port:ip.port для правила DNAT"
-        printf "%s\n" "  # NFT_MAP_DNAT=\"
-  #     tcp . 80   : 192.168.15.79 . 80,
-  #     tcp . 443  : 192.168.15.79 . 443,
-  #     tcp . 8080 : 192.168.15.80 . 80,
-  #     tcp . 8443 : 192.168.15.80 . 443,
-  #     udp . 443  : 192.168.15.79 . 5555
-  # \"
-  #  На основе этого создаются два map'а:
-  #  1) table ip nat map map_dnat, служит для написания правил DNAT в цепочке table ip nat chain prerouting
-  #  2) table ip filter map map_forward_acl_dnat, преобразовается и служит для написания правил в цепочке table ip filter awg_forward
-  #"
-        printf "%s\n" "$(get_value_hand_param "NFT_MAP_DNAT" "")"
-        printf "%s\n" "  ### Список ip . proto . port : action для правила в forward filter"
-        printf "%s\n" "  # NFT_MAP_FORWARD_ACL_BEFORE_DNAT=\"192.168.15.79 . tcp . 443 : accept, 192.168.15.79 . tcp . 80 : accept,
-  # 192.168.16.79 . tcp . 443 : drop, 192.168.16.79 . tcp . 80 : drop\"
-  # На основе этого создается map, который служит для написания правил в цепочке table ip filter awg_forward и
-  # имеет приоритет над правилом (вставляется перед правилом) из п.2 параметра NFT_MAP_DNAT
-  #"
-        printf "%s\n" "$(get_value_hand_param "NFT_MAP_FORWARD_ACL_BEFORE_DNAT" "")"
-        printf "%s\n" "  # NFT_MAP_FORWARD_ACL_AFTER_DNAT=
-  # формат как в параметре NFT_MAP_FORWARD_ACL_BEFORE_DNAT.
-  # На основе этого создается map, который служит для написания правил в цепочке table ip filter awg_forward и
-  # не имеет приоритет над правилом (вставляется после правила) из п.2 параметра NFT_MAP_DNAT
-  #"
-        printf "%s\n" "$(get_value_hand_param "NFT_MAP_FORWARD_ACL_AFTER_DNAT" "")"
-        printf "%s\n" "  ### Использовать ARP table или нет"
-        printf "%s\n" "  # NFT_USE_ARP_TABLE=(1 OR 0)"
-        printf "%s\n" "$(get_value_hand_param "NFT_USE_ARP_TABLE" "0")"
-        printf "%s\n" "  ### Список разрешенных сервисов на сервере на внешнем интерфейсе"
-        printf "%s\n" "  # NFT_ALLOWED_SERVICES='tcp . 22, tcp . 3306, udp . 53'"
-        printf "%s\n" "$(get_value_hand_param "NFT_ALLOWED_SERVICES" "")"
-        printf "%s\n" "  ### Список разрешенных сервисов на сервере на внутреннем интерфейсе"
-        printf "%s\n" "  # NFT_ALLOWED_SERVICES_VPN='tcp . 22, tcp . 3306, udp . 53'"
-        printf "%s\n" "$(get_value_hand_param "NFT_ALLOWED_SERVICES_VPN" "")"
-        printf "%s\n" "  ### Имя файла shell-скрипта с пользовательскими правилами nft."
-        printf "%s\n" "  ### В файле можно использовать все переменные из файлов params.conf и hand_params.conf."
-        printf "%s\n" "  ### Также можно использовать переменные из сформированного файла apply_rules.sh."
-        printf "%s\n" "  ### Пример строки из файла:"
-        # shellcheck disable=SC2016
-        printf "%s\n" '  ### nft insert rule $family $std_table_filter $name_chain_awg_input index 3 iifname "$SERVER_PUB_NIC" ip saddr 0.0.0.0 udp sport 68 ct state new $awg_counter drop comment "Drop DHCP"'
-        printf "%s\n" "  # NFT_FILENAME_CUSTOM_RULES=custom_rules.sh"
-        printf "%s\n" "$(get_value_hand_param "NFT_FILENAME_CUSTOM_RULES" "custom_rules.sh")"
-        printf "%s\n" "  # NFT_MAP_ALLOWED_SERVICE_SRC=\"192.168.15.79 . tcp . 443 : accept, 192.168.15.79 . tcp . 80 : accept\""
-        printf "%s\n" "$(get_value_hand_param "NFT_MAP_ALLOWED_SERVICE_SRC" "")"
-        printf "%s\n" "##### ФЛАГИ #####"
-        printf "%s\n" "  # флаг удаления IP из бана, если он связался с сервисом WG (AWG)"
-        printf "%s\n" "  #    =0 - не удаляет"
-        printf "%s\n" "  #   <>0 - удаляет"
-        printf "%s\n" "$(get_value_hand_param "FLAG_REMOVE_BAN_AFTER_RESPONSE" 0)"
-    } >> "${file_hand_params}"
-    # работа с настройками для iptables
-    #if which iptables > /dev/null 2>&1; then
-    if command -v iptables >/dev/null 2>&1; then
-        # shellcheck disable=SC2154
-        inst_iptables "${file_rules_firewall}"
-    #elif which nft > /dev/null 2>&1; then
-    elif command -v nft >/dev/null 2>&1; then
-        inst_nftables
-    else
-        err "Нет поддерживаемого файервола (iptables или nftables)."
-        err "Если используется какой-то другой файервол, то настройте его сами."
-        err "Создайте скрипты с добавлением и удалением правил, и подключите их в файл конфигурации Wireguard."
-        err "Например:"
-        err "    [Interface]"
-        err "    .............."
-        err "    PostUp = <СкриптИнициализацииПравилФайервола.sh>"
-        err "    PostDown = <СкриптОчисткиПравилФайервола.sh>"
-        err "    .............."
     fi
     if command -v "${_quick_bin}" >/dev/null 2>&1; then
         restart_wg
@@ -2732,7 +2698,7 @@ client_action() {
         # Проверить что передано имя клиента
         if [ -z "${_name}" ]; then
             err "client del: Не указано обязательное имя клиента для удаления"
-            exit 1
+            return 1
         fi
         if [ -n "${_name}" ] && ! check_can_managed_client "${_name}" "${_file_wg}"; then
             msg "Клиент ${_name} не может управляться данным скриптом"
@@ -2744,7 +2710,7 @@ client_action() {
         # Проверить что передано имя клиента
         if [ -z "${_name}" ]; then
             err "client new : Не указано обязательное имя клиента для его создания"
-            exit 1
+            return 1
         fi
         # Подготовить адрес:порт для подключения клиента Wireguard
         # И если тип адреса SERVER_PUB_IP есть IPv6, то добавить по краям []
@@ -3037,14 +3003,12 @@ main() {
     fi
     # Разбор аргументов
     local _a_file_params=""
-    local _a_file_config=""
     local _a_path_out=""
-    local _a_path_wg=""
-    local client_name=""
+    local _client_name=""
     local _a_file_rules_firewall=""
     local _a_file_hand_params=""
-    local nic_name_arg=""
-    local _a_name_service=""
+    local _a_file_common_hand_params=""
+    local _nic_name_arg=""
     local _a_option=""
     local arg2test=""
     local no_backup=0
@@ -3073,7 +3037,7 @@ main() {
         case "${1}" in
             -c | --config)
                 _need_arg $# "$1" || return 1
-                _a_file_config="$(_trim "${2#__EQ__}")"
+                file_config="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -p | --params)
@@ -3088,7 +3052,7 @@ main() {
             ;;
             -w | --wg-path)
                 _need_arg $# "$1" || return 1
-                _a_path_wg="$(_trim "${2#__EQ__}")"
+                path_wg="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --debug)
@@ -3117,7 +3081,7 @@ main() {
                 [ $_rc -eq 2 ] && return 1
                 [ $_rc -eq 0 ] && shift                
             ;;
-            -r | --rules-iptables)
+            -r | --rules-iptables | --rules-firewall)
                 _need_arg $# "$1" || return 1
                 _a_file_rules_firewall="$(_trim "${2#__EQ__}")"
                 shift
@@ -3127,13 +3091,10 @@ main() {
                 _a_file_hand_params="$(_trim "${2#__EQ__}")"
                 shift
             ;;
-            -u | --update-args)
-                # флаг, что надо обновить файл с аргументами соответственно текущим аргументам командной строки
-                # is_update_file_args=1
-                _read_bool_flag is_update_file_args "$2"
-                _rc=$?
-                [ $_rc -eq 2 ] && return 1
-                [ $_rc -eq 0 ] && shift                
+            -C | --common-hand-params)
+                _need_arg $# "$1" || return 1
+                _a_file_common_hand_params="$(_trim "${2#__EQ__}")"
+                shift
             ;;
             -a | --action)
                 _need_arg $# "$1" || return 1
@@ -3166,7 +3127,7 @@ main() {
             -n | --name)
                 # <address/mask>
                 _need_arg $# "$1" || return 1
-                client_name="$(_trim "${2#__EQ__}")"
+                _client_name="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -x | --allow-lxc)
@@ -3178,9 +3139,9 @@ main() {
                 [ $_rc -eq 0 ] && shift                
             ;;
             -i | --wg-nic)
-                # <nic_name_arg>    - имя интерфейса сервера WIREGUARD"
+                # <_nic_name_arg>    - имя интерфейса сервера WIREGUARD"
                 _need_arg $# "$1" || return 1
-                nic_name_arg="$(_trim "${2#__EQ__}")"
+                _nic_name_arg="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             --dns)
@@ -3204,7 +3165,7 @@ main() {
             ;;
             -s | --service)
                 _need_arg $# "$1" || return 1
-                _a_name_service="$(_trim "${2#__EQ__}")"
+                name_service="$(_trim "${2#__EQ__}")"
                 shift
             ;;
             -t | --option)
@@ -3239,11 +3200,6 @@ main() {
         esac
         shift 1
     done
-    debug "Инициализация..."
-    update_pkg="${update_pkg:-0}"
-    is_update_file_args="${is_update_file_args:-0}"
-    local _def_path_wg="/etc/wireguard"
-
     # Тестирование
     #shellcheck disable=2086
     if [ "${cmd}" = "test" ]; then
@@ -3251,30 +3207,18 @@ main() {
         return $?
     fi
 
-    # Синхронизируем аргументы и файл сохраненных аргументов
-    file_args="$(_add_current_dot "${file_args}")"
-    mkdir -p "$(dirname "${file_args}")" > /dev/null
-    if [ -f "${file_args}" ]; then
-        # shellcheck source=/dev/null
-        . "${file_args}"
+    # Проверить обязательные аргументы
+    # Аргумент '-i|--wg_nic' обязателен в команде prepare 
+    local _m_arg="$(get_item_str "$(get_value_hand_param 'SERVER_WG_NIC')" 'SERVER_WG_NIC')"
+    _nic_name_arg="${_nic_name_arg:-${_m_arg}}"
+    if [ -z "${_nic_name_arg}" ]; then
+        err "Требуется аргумент '-i|--wg_nic <iface_name>'"
+        return 1
     fi
-    ### name_service
-    name_service="${_a_name_service:-${name_service:-wg}}"
-    [ "${name_service}" = "awg" ] && _def_path_wg="/etc/amnezia/amneziawg"
 
-# TODO потом псоле провенрок удалить
-    # # Блокируем install и prepare для awg на Alpine Linux
-    # # if [ "${name_service}" = "awg" ] && { [ "${cmd}" = "install" ] || [ "${cmd}" = "prepare" ]; }; then
-    # if [ "${name_service}" = "awg" ] && { [ "${cmd}" = "install" ]; }; then
-    #     local _chk_os
-    #     _chk_os="$(get_item_str "$(check_os 2)" "id")"
-    #     if [ "${_chk_os}" = "alpine" ]; then
-    #         err "Установка и настройка сервиса AmneziaWG (awg) на Alpine Linux не поддерживается."
-    #         err "Используйте Debian/Ubuntu или выберите стандартный WireGuard (-s wg)."
-    #         exit 1
-    #     fi
-    # fi
-
+    debug "Инициализация..."
+    update_pkg="${update_pkg:-0}"
+    
     # Установить пакеты, требующиеся для работы скрипта
     # local r="$(check_os 2)"
     # проверка $cmd, что это не client, для client нет смысла в init_os
@@ -3290,31 +3234,84 @@ main() {
 
     debug "Инициализация закончилась..."
 
+    ### 1. Сервис, базовый каталог и nic WG(AWG) интерфейса (строго из аргументов и дефолтов, без кэша last-args.conf)
+    # приоритет в порядке убывания: 1) аргумент --wg-nic <VAL>; 2) -t 'SERVER_WG_NIC=<VAL>'
+    # вычислить имя сервиса на основании NIC
+    local _def_srv=""
+    case "${_nic_name_arg}" in
+        wg[0123456789]*)
+            _def_srv='wg'
+        ;;
+        awg[0123456789]*)
+            _def_srv='awg'
+        ;;
+        *)
+            _def_srv='wg'
+        ;;
+    esac
+    name_service="${name_service:-${_def_srv}}"
+    if [ -z "${name_service}" ]; then
+        err "Не передано имя сервиса, или не смогли его вычислить по имени интерфейса"
+        return 1
+    fi
+    local _def_path_wg="/etc/wireguard"
+    if [ "${name_service}" = "awg" ]; then
+        _def_path_wg="/etc/amnezia/amneziawg"
+    fi
+    path_wg="$(realpath -m "$(_add_current_dot "${path_wg:-${_def_path_wg}}")")"
+
+    ### 2. Сначала вычисляем и подгружаем --config (если есть), чтобы узнать INST_SERVER_WG_NIC
+    local _tmp_cfg="${file_config}"
+    if [ -z "${_tmp_cfg}" ]; then
+        if [ -n "${_nic_name_arg}" ] && [ -f "$(_join_path "${path_wg}" "${_nic_name_arg}-${VARS_FOR_INSTALL}")" ]; then
+            _tmp_cfg="${_nic_name_arg}-${VARS_FOR_INSTALL}"
+        else
+            _tmp_cfg="${VARS_FOR_INSTALL}"
+        fi
+    fi
+    file_config="$(realpath -m "$(_join_path "${path_wg}" "$(_add_current_dot "${_tmp_cfg}")")")"
+    # # проверить наличие файла с конфигурацией для установки WG и подгрузить его
+    if check_file_exists 0 "${file_config}"; then
+        # shellcheck source=/dev/null
+        . "${file_config}"
+    fi
+
+    # 3. Определяем итоговое имя интерфейса: 1) --wg-nic / -t SERVER_WG_NIC -> 2) INST_SERVER_WG_NIC из --config -> 3) wg0/awg0
+    # nic_name, скорее всего всегда будет равен ${_nic_name_arg}, потому что сделал этот аргумент обязательным
+    nic_name="${_nic_name_arg:-${INST_SERVER_WG_NIC}}"
+
+    # 4. Формируем пути с привязкой к интерфейсу ${_eff_nic} (если не переопределены явно)
+    local _tmp_params="${_a_file_params:-"${nic_name}-$VARS_PARAMS"}"
+    file_params="$(realpath -m "$(_join_path "${path_wg}" "$(_add_current_dot "${_tmp_params}")")")"
+
+    local _tmp_hparams="${_a_file_hand_params:-"${nic_name}-${def_file_hand_params}"}"
+    file_hand_params="$(realpath -m "$(_join_path "${path_wg}" "$(_add_current_dot "${_tmp_hparams}")")")"
+
+    local _tmp_chparams="${_a_file_common_hand_params:-"${def_common_hand_params}"}"
+    file_common_hand_params="$(realpath -m "$(_join_path "${path_wg}" "$(_add_current_dot "${_tmp_chparams}")")")"
+
+    local _tmp_out="${_a_path_out:-"${def_path_out}/${nic_name}"}"
+    path_out="$(realpath -m "$(_join_path "${path_wg}" "$(_add_current_dot "${_tmp_out}")")")"
+    #
+
     ### Обрабатываем аргументы командной строки, которые сохраняются в файл аргументов
-    ### path_wg
-    local _a_path_wg="$(realpath -m "$(_add_current_dot "${_a_path_wg:-${path_wg:-${_def_path_wg}}}")")"
-    set_var path_wg "${path_wg}" "${_a_path_wg}"
-    ### file_config
-    # 1-й вариант если путь относительный — резолвим от текущей директории запуска скрипта
-    # _a_file_config="$(realpath -m "$(_add_current_dot "${_a_file_config:-${file_config:-$VARS_FOR_INSTALL}}")")"
-    # 2-й вариант, относительный --config клеится к path_wg, как params.conf
-    temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_file_config:-${file_config:-$VARS_FOR_INSTALL}}")")"
-    _a_file_config="$(realpath -m "${temp_path}")"
-    ### file_params
-    local temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_file_params:-${file_params:-$VARS_PARAMS}}")")"
-    local _a_file_params="$(realpath -m "${temp_path}")"
-    ### file_hand_params
-    temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_file_hand_params:-${file_hand_params:-${def_file_hand_params}}}")")"
-    local _a_file_hand_params="$(realpath -m "${temp_path}")"
-    ### path_out
-    temp_path="$(_join_path "${path_wg}" "$(_add_current_dot "${_a_path_out:-${path_out:-${def_path_out}}}")")"
-    local _a_path_out="$(realpath -m "$(_add_current_dot "${_a_path_out:-${temp_path}}")")"
-    local _a_file_rules_firewall="$(_add_current_dot "${_a_file_rules_firewall:-./iptables/default-iptables.rules}")"
     set_var keepalive "0" "${keepalive}"
-    set_var file_config "${file_config}" "${_a_file_config}"
-    set_var file_params "${file_params}" "${_a_file_params}"
-    set_var file_hand_params "${file_hand_params}" "${_a_file_hand_params}"
-    set_var path_out "${path_out}" "${_a_path_out}"
+
+    # файл-шаблон для правил файервола
+    if [ -z "${_a_file_rules_firewall}" ]; then
+        if command -v nft >/dev/null 2>&1; then
+            _a_file_rules_firewall="${def_rules_nftables}"
+        elif command -v iptables >/dev/null 2>&1; then
+            _a_file_rules_firewall="${def_rules_iptables}"
+        else
+            _a_file_rules_firewall=""
+        fi
+    fi
+    if [ -n "${_a_file_rules_firewall}" ]; then
+        file_rules_firewall="$(_add_current_dot "${_a_file_rules_firewall}")"
+    else
+        warn "Не указан файл-шаблон для создания правил файервола. Ваш VPN сервер будет не защищен, если только у Вас уже не настроен файервол"
+    fi
     set_var file_rules_firewall "${file_rules_firewall}" "${_a_file_rules_firewall}"
     if [ -z "${use_ipv6}" ]; then
         use_ipv6=0
@@ -3326,20 +3323,7 @@ main() {
         dry_run=0
     fi
     list_all="${list_all:=0}"
-    # Записать аргументы текущего запуска в файл, если его нет, т.е. запустили в 1-й раз,
-    # или указан флаг -u (--update-args)
-    if [ -n "${is_update_file_args}" ] && [ "${is_update_file_args}" != "0" ] || [ ! -f "$file_args" ]; then
-        {
-            printf "# сохраненные аргументы для запуска\n"
-            printf "path_wg='%s'\n" "$(_escape_sq "${path_wg}")"
-            printf "file_config='%s'\n" "$(_escape_sq "${file_config}")"
-            printf "file_params='%s'\n" "$(_escape_sq "${file_params}")"
-            printf "file_hand_params='%s'\n" "$(_escape_sq "${file_hand_params}")"
-            printf "path_out='%s'\n" "$(_escape_sq "${path_out}")"
-            printf "file_rules_firewall='%s'\n" "$(_escape_sq "${file_rules_firewall}")"
-            printf "name_service='%s'\n" "$(_escape_sq "${name_service}")"
-        } > "${file_args}"
-    fi
+
     # аргументы, которые не сохраняются, не имеют значений по-умолчанию и не настраиваются предварительно
     if [ "${cmd}" = "client" ]; then
         # проверить на валидность action для cmd client
@@ -3356,33 +3340,27 @@ main() {
     #   2) аргумент в формате --option 'NAME_ARG=<VALUE_ARG>', соответствующий прямому аргументу
     # Будут пустыми, если нет этого аргумента
     # client_mtu_arg: 
-    # Вычислить $client_mtu_arg, в зависимости от приоритетов, и проверить валидность MTU
-    # local m_arg="$(get_item_str "$(get_value_hand_param 'CLIENT_MTU' "${DEF_CLIENT_MTU}")" 'CLIENT_MTU')"
-    local m_arg="$(get_item_str "$(get_value_hand_param 'CLIENT_MTU')" 'CLIENT_MTU')"
-    client_mtu_arg="$(_validate_mtu "${client_mtu:-$m_arg}")"
-    # wg_nic имя интерфейса
-    # приоритет в порядке убывания: 1) аргумент --wg-nic <VAL>; 2) -t 'SERVER_WG_NIC=<VAL>'
-    local m_arg="$(get_item_str "$(get_value_hand_param 'SERVER_WG_NIC')" 'SERVER_WG_NIC')"
-    nic_name_arg="${nic_name_arg:-$m_arg}"
+    # local _m_arg="$(get_item_str "$(get_value_hand_param 'CLIENT_MTU' "${DEF_CLIENT_MTU}")" 'CLIENT_MTU')"
+    local _m_arg="$(get_item_str "$(get_value_hand_param 'CLIENT_MTU')" 'CLIENT_MTU')"
+    client_mtu_arg="$(_validate_mtu "${client_mtu:-${_m_arg}}")"
 
     debug "cmd_________________: ${cmd}"
-    debug "is_update_file_args_: ${is_update_file_args}"
     debug "is_debug____________: ${is_debug}"
     debug "file_config_________: ${file_config}"
     debug "file_params_________: ${file_params}"
     debug "file_hand_params____: ${file_hand_params}"
+    debug "file_common_hand_params: ${file_common_hand_params}"
     debug "file_rules_firewall_: ${file_rules_firewall}"
     debug "path_out___________ : ${path_out}"
     debug "path_wg____________ : ${path_wg}"
     debug "use_ipv6____________: ${use_ipv6}"
     debug "dry_run_____________: ${dry_run}"
-    debug "file_args___________: ${file_args}"
     debug "action______________: ${action}"
-    debug "nic_name_arg________: ${nic_name_arg}"
+    debug "nic_name_arg________: ${_nic_name_arg}"
     debug "ipv4________________: ${ipv4}"
     debug "ipv6________________: ${ipv6}"
     debug "client_allowed_ips__: ${client_allowed_ips}"
-    debug "client_name_________: ${client_name}"
+    debug "client_name_________: ${_client_name}"
     debug "client_mtu_arg______: ${client_mtu_arg}"
     debug "dns_list____________: ${dns_list}"
     debug "list_all____________: ${list_all}"
@@ -3392,30 +3370,33 @@ main() {
 
     # создать каталоги
     local path_file_params="$(dirname "${file_params}")"
+    local path_hand_params="$(dirname "${file_hand_params}")"
+    local path_common_hand_params="$(dirname "${file_common_hand_params}")"
     local path_file_config="$(dirname "${file_config}")"
     debug "Создаем каталоги: ${path_wg} ; ${path_out} ; ${path_file_params}"
     if [ -n "${path_wg}" ]; then mkdir -p "${path_wg}" > /dev/null; fi
     if [ -n "${path_out}" ]; then mkdir -p "${path_out}" > /dev/null; fi
     if [ -n "${path_file_params}" ]; then mkdir -p "${path_file_params}" > /dev/null; fi
+    if [ -n "${path_hand_params}" ]; then mkdir -p "${path_hand_params}" > /dev/null; fi
+    if [ -n "${path_common_hand_params}" ]; then mkdir -p "${path_common_hand_params}" > /dev/null; fi
     if [ -n "${path_file_config}" ]; then mkdir -p "${path_file_config}" > /dev/null; fi
     # владелец на каталоги
     chown -R root:root "${path_wg}" > /dev/null
     chown -R root:root "${path_out}" > /dev/null
     chown -R root:root "${path_file_params}" > /dev/null
+    chown -R root:root "${path_hand_params}" > /dev/null
+    chown -R root:root "${path_common_hand_params}" > /dev/null
     # установить права на созданные каталоги, их подкаталоги и файлы
     set_mode "${path_wg}"
     set_mode "${path_out}"
     set_mode "${path_file_params}"
+    set_mode "${path_hand_params}"
+    set_mode "${path_common_hand_params}"
 
-    # проверить наличие файла с конфигурацией для установки WG
-    if check_file_exists 0 "${file_config}"; then
-        # shellcheck source=/dev/null
-        . "${file_config}"
-    fi
     # переопределить переменную из файла file_config, если есть соответствующий аргумент командной строки --wg-nic <val> || -t "SERVER_WG_NIC=<val>"
     # INST_SERVER_WG_NIC
-    if [ -n "${nic_name_arg}" ]; then
-        INST_SERVER_WG_NIC="${nic_name_arg}"
+    if [ -n "${nic_name}" ]; then
+        INST_SERVER_WG_NIC="${nic_name}"
     fi
     debug "INST_SERVER_WG_NIC____: ${INST_SERVER_WG_NIC}"
     # INST_SERVER_WG_IPV4/INST_SERVER_WG_IPV4_MASK
@@ -3498,9 +3479,9 @@ main() {
                     action=
                 ;;
             esac
-            # r=$(client_action "${action}" "${client_name}")
+            # r=$(client_action "${action}" "${_client_name}")
             # echo "$r"
-            client_action "${action}" "${client_name}"
+            client_action "${action}" "${_client_name}"
         ;;
         "prepare")
             wg_prepare_file_config
