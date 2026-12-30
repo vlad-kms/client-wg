@@ -1,4 +1,4 @@
-CONF="/root/awg0.conf"
+CONF="${AWG_CONF:-awg0.conf}"
 cp -p "$CONF" "${CONF}.bak.$(date +%Y%m%d_%H%M%S)" && \
 awk '
 /^[[:space:]]*###[[:space:]]+Client[[:space:]]+/ {
