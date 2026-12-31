@@ -509,7 +509,7 @@ _format_pipe_cmd() {
 # USAGE:
 # exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
 # exec_pipe 'echo "$1" | grep "$2" | $3 >"$5"; echo "$4" >&2' "ertert 6 fdgdfg\nfgfdg dfgdfg fdgdfg" "6" 'grep e' '654p' '12345678'
-# pipe_dry_run_ignore exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value" --- если надо выполнить обязательно, невзирая на аргумент --dry-run
+# pipe_dry_run_ignore=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value" --- если надо выполнить обязательно, невзирая на аргумент --dry-run
 # pipe_verbose=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"      --- если надо выполнить с выводом на экран результата выполнения
 # pipe_secret=1 exec_pipe...                                                        --- сигнализирует что в команде есть секреты в режиме dry-run их не выводить
 # pipe_secret=1 exec_pipe 'printf "%s\n" "$1" | grep "$2"' "$string" "$value"
@@ -1891,7 +1891,7 @@ wg_prepare_file_config() {
     fi
     # shellcheck disable=SC2154
     printf "%s\n" "$s_config" > "${file_config}"
-    pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_config}"
+    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_config}"
     # Вывод конфигурационного файда в режиме debug
     [ "$is_debug" -ne "0" ] && {
         cat "${file_config}" | while read -r line; do
@@ -2276,9 +2276,9 @@ wg_install() {
         fi
     } >> "${FILE_CONF_WG}"
     # права на файл конфигурации
-    pipe_verbose=1 exec_pipe 'chmod 0700 "$1"' "${path_wg}"
-    pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${FILE_CONF_WG}"
-    pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_params}"
+    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe 'chmod 0700 "$1"' "${path_wg}"
+    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${FILE_CONF_WG}"
+    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_params}"
 
     # 1. Общий файл дополнительных параметров уровня хоста (создается только если его ещё нет)
     if [ ! -f "${file_common_hand_params}" ]; then
@@ -2309,7 +2309,7 @@ wg_install() {
             printf "  # флаг использовать ли chain port_scan, 0 - нет, <>0 - да). По-умолчанию = 1\n"
             printf "%s\n" "$(get_value_hand_param "FLAG_USE_PORTSCAN" 1)"
         } > "${file_common_hand_params}"
-        pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_common_hand_params}"
+        pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_common_hand_params}"
     else
         info "Используется существующий файл общих параметров хоста: ${file_common_hand_params}"
     fi
@@ -2382,7 +2382,7 @@ wg_install() {
         printf "  ### Имя файла shell-скрипта с пользовательскими правилами nft для интерфейса %s\n" "${SERVER_WG_NIC}"
         printf "%s\n" "$(get_value_hand_param "NFT_FILENAME_CUSTOM_RULES" "custom_rules-${SERVER_WG_NIC}.sh")"
     } >> "${file_hand_params}"
-    pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_hand_params}"
+    pipe_dry_run_ignore=1 pipe_verbose=1 exec_pipe 'chmod 0600 "$1"' "${file_hand_params}"
 
     # работа с настройками для iptables
     #if which iptables > /dev/null 2>&1; then
@@ -3479,8 +3479,6 @@ main() {
                     action=
                 ;;
             esac
-            # r=$(client_action "${action}" "${_client_name}")
-            # echo "$r"
             client_action "${action}" "${_client_name}"
         ;;
         "prepare")
@@ -3491,8 +3489,8 @@ main() {
             show_help
         ;;
     esac
-
     debug "main END +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++"
+    return 0
 }
 
 ########################
