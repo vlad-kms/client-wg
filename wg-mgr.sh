@@ -43,9 +43,9 @@ ARR_NAME_SERVICE='wg awg'
 
 ARGS_VARS_REQUIRED='_nic_name_arg'
 ACTION_CLIENT='a add new d del delete list l count c'
-ACTION_CLIENT_ADD='a add new'
-ACTION_CLIENT_DEL='d del delete'
-ACTION_CLIENT_LIST='l list'
+# ACTION_CLIENT_ADD='a add new'
+# ACTION_CLIENT_DEL='d del delete'
+# ACTION_CLIENT_LIST='l list'
 
 # DELIMITER_TITLE_CLIENT='[ ]'
 # BEGIN_TITLE_CLIENT="###${DELIMITER_TITLE_CLIENT}+Client${DELIMITER_TITLE_CLIENT}+"
@@ -3448,14 +3448,6 @@ main() {
         ;;
         "client")
             debug "Client"
-            # проверить наличие файла с конфигурацией для установки WG
-            if check_file_exists 0 "${file_params}"; then
-                # shellcheck source=/dev/null
-                . "${file_params}"
-            else
-                err "Файл параметров '${file_params}' отсутствует! Выполните команду install."
-                return 1
-            fi
             # заменить переменные соответсвующими значениями переданными через аргументы командной строки, если они есть
             # WIREGUARD SERVER IPv4/MASK
             # MTU
@@ -3479,6 +3471,14 @@ main() {
                     action=
                 ;;
             esac
+            # проверить наличие файла с конфигурацией для установки WG
+            if check_file_exists 0 "${file_params}"; then
+                # shellcheck source=/dev/null
+                . "${file_params}"
+            else
+                warn "Файл параметров '${file_params}' отсутствует! Без этого файла доступны только --action list|del|count" "Выполните команду install."
+                if [ "$action" = 'add' ]; then return 1; fi
+            fi
             client_action "${action}" "${_client_name}"
         ;;
         "prepare")
