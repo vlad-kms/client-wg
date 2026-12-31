@@ -26,7 +26,7 @@ if [ "$1" = "1" ]; then
     }
     { print $0 }
     ' "$CONF" > "${CONF}.tmp" && mv "${CONF}.tmp" "$CONF" && chmod 0600 "$CONF"
-elif [ "$1" = "2" ]; then
+elif [ -z "$1" ] || [ "$1" = "2" ]; then
     # Только первое слово после 'Client'
     awk '
     /^[[:space:]]*###[[:space:]]+Client[[:space:]]+/ {
